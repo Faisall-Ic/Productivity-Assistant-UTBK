@@ -1,10 +1,33 @@
-import React, { useMemo, useState } from 'react';
-import { BookOpen, ExternalLink, Plus, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  BookOpen,
+  ExternalLink,
+  FileText,
+  Link2,
+  Pencil,
+  Plus,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { SUBTES_LIST } from '../data/syllabusSeed';
 import { calculateBookPace, countEffectiveDrillDays } from '../lib/pacer';
 import { formatShortDate } from '../lib/logicalDate';
-import type { MasteryStatus, SubtesCode, SyllabusTopic } from '../types/models';
+import {
+  deleteModuleFile,
+  formatFileSize,
+  getModuleFile,
+  saveModuleFile,
+} from '../lib/pdfStore';
+import type {
+  BookModule,
+  BookUnitType,
+  MasteryStatus,
+  SubtesCode,
+  SyllabusTopic,
+} from '../types/models';
 import { AppleSheet } from '../components/AppleSheet';
 
 type LibraryTab = 'books' | 'syllabus';
@@ -16,6 +39,27 @@ const STATUS_LABELS: Record<MasteryStatus, { label: string; bg: string; fg: stri
   mastered: { label: 'Mastered', bg: 'rgba(52,199,89,0.16)', fg: 'var(--green-text)' },
 };
 
+const UNIT_LABELS: Record<BookUnitType, string> = {
+  soal: 'Soal',
+  halaman: 'Halaman',
+  bab: 'Bab',
+};
+
+function isIosDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return (
+    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
+
+function normalizeUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
 export const LibraryView: React.FC = () => {
   const {
     logicalToday,
@@ -24,6 +68,7 @@ export const LibraryView: React.FC = () => {
     syllabus,
     tryoutDateSet,
     addBook,
+    updateBook,
     updateBookProgress,
     deleteBook,
     updateSyllabusTopic,
@@ -32,19 +77,43 @@ export const LibraryView: React.FC = () => {
   const [subTab, setSubTab] = useState<LibraryTab>('books');
   const [selectedSubtes, setSelectedSubtes] = useState<SubtesCode>('PM');
 
-  // Add Book Sheet
-  const [addBookOpen, setAddBookOpen] = useState(false);
+  // Add / Edit Book Sheet state
+  const [bookSheetOpen, setBookSheetOpen] = useState(false);
+  const [editingBookId, setEditingBookId] = useState<string | null>(null);
   const [bookTitle, setBookTitle] = useState('');
   const [bookSubtes, setBookSubtes] = useState<SubtesCode | 'ALL'>('ALL');
-  const [bookUnitType, setBookUnitType] = useState<'soal' | 'bab'>('soal');
+  const [bookUnitType, setBookUnitType] = useState<BookUnitType>('soal');
   const [bookTotalUnits, setBookTotalUnits] = useState<number>(300);
+  const [bookCompletedUnits, setBookCompletedUnits] = useState<number>(0);
   const [bookTargetDate, setBookTargetDate] = useState<string>(profile.targetFinishDate);
+  const [bookResourceUrl, setBookResourceUrl] = useState<string>('');
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [existingFileName, setExistingFileName] = useState<string>('');
+  const [existingFileSizeKb, setExistingFileSizeKb] = useState<number | undefined>(undefined);
+  const [removeExistingFile, setRemoveExistingFile] = useState<boolean>(false);
+  const [bookFormError, setBookFormError] = useState<string | null>(null);
+  const [savingBook, setSavingBook] = useState(false);
+
+  const pdfInputRef = useRef<HTMLInputElement>(null);
+
+  // Built-in PDF Viewer Modal state
+  const [viewerBook, setViewerBook] = useState<BookModule | null>(null);
+  const [viewerBlobUrl, setViewerBlobUrl] = useState<string | null>(null);
+  const [viewerMime, setViewerMime] = useState<string>('application/pdf');
+  const [viewerError, setViewerError] = useState<string | null>(null);
 
   // Edit Syllabus Topic Sheet
   const [editingTopic, setEditingTopic] = useState<SyllabusTopic | null>(null);
   const [topicStatus, setTopicStatus] = useState<MasteryStatus>('not_started');
   const [topicVideoUrl, setTopicVideoUrl] = useState('');
   const [topicAiNotes, setTopicAiNotes] = useState('');
+
+  // Revoke object URL on cleanup
+  useEffect(() => {
+    return () => {
+      if (viewerBlobUrl) URL.revokeObjectURL(viewerBlobUrl);
+    };
+  }, [viewerBlobUrl]);
 
   const effectiveDaysToFeb = useMemo(
     () => countEffectiveDrillDays(logicalToday, profile.targetFinishDate, tryoutDateSet),
@@ -61,20 +130,173 @@ export const LibraryView: React.FC = () => {
     [syllabus, selectedSubtes]
   );
 
-  const handleAddBook = async (e: React.FormEvent) => {
+  const openAddBookSheet = () => {
+    setEditingBookId(null);
+    setBookTitle('');
+    setBookSubtes('ALL');
+    setBookUnitType('soal');
+    setBookTotalUnits(300);
+    setBookCompletedUnits(0);
+    setBookTargetDate(profile.targetFinishDate);
+    setBookResourceUrl('');
+    setPendingFile(null);
+    setExistingFileName('');
+    setExistingFileSizeKb(undefined);
+    setRemoveExistingFile(false);
+    setBookFormError(null);
+    setBookSheetOpen(true);
+  };
+
+  const openEditBookSheet = (book: BookModule) => {
+    setEditingBookId(book.id);
+    setBookTitle(book.title);
+    setBookSubtes(book.subtes);
+    setBookUnitType(book.unitType);
+    setBookTotalUnits(book.totalUnits);
+    setBookCompletedUnits(book.completedUnits);
+    setBookTargetDate(book.targetDate);
+    setBookResourceUrl(book.resourceUrl ?? '');
+    setPendingFile(null);
+    setExistingFileName(book.hasLocalFile ? (book.fileName ?? 'E-Modul.pdf') : '');
+    setExistingFileSizeKb(book.fileSizeKb);
+    setRemoveExistingFile(false);
+    setBookFormError(null);
+    setBookSheetOpen(true);
+  };
+
+  const handleFilePicked = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 150 * 1024 * 1024) {
+      setBookFormError('Ukuran file terlalu besar (maks 150 MB). Untuk file raksasa, pakai Link Google Drive saja ya.');
+      return;
+    }
+    setPendingFile(file);
+    setRemoveExistingFile(false);
+    setBookFormError(null);
+    // Auto-fill module title from filename if still empty
+    if (!bookTitle.trim()) {
+      const niceTitle = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+      if (niceTitle) setBookTitle(niceTitle);
+    }
+    // Suggest "halaman" unit if adding a brand new PDF and still on default 300 soal
+    if (!editingBookId && file.name.toLowerCase().endsWith('.pdf') && bookUnitType === 'soal' && bookTotalUnits === 300) {
+      setBookUnitType('halaman');
+      setBookTotalUnits(100);
+    }
+  };
+
+  const handleSaveBook = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!bookTitle.trim() || bookTotalUnits < 1) return;
-    await addBook({
-      title: bookTitle.trim(),
-      subtes: bookSubtes,
-      unitType: bookUnitType,
-      totalUnits: bookTotalUnits,
-      completedUnits: 0,
-      targetDate: bookTargetDate || profile.targetFinishDate,
-    });
-    setBookTitle('');
-    setBookTotalUnits(300);
-    setAddBookOpen(false);
+    setSavingBook(true);
+    setBookFormError(null);
+
+    try {
+      const cleanedUrl = normalizeUrl(bookResourceUrl);
+
+      if (editingBookId) {
+        let filePatch: Partial<Pick<BookModule, 'fileName' | 'fileSizeKb' | 'hasLocalFile'>> = {};
+
+        if (pendingFile) {
+          const saved = await saveModuleFile(editingBookId, pendingFile);
+          filePatch = {
+            fileName: saved.fileName,
+            fileSizeKb: saved.sizeKb,
+            hasLocalFile: true,
+          };
+        } else if (removeExistingFile) {
+          await deleteModuleFile(editingBookId);
+          filePatch = {
+            fileName: '',
+            fileSizeKb: 0,
+            hasLocalFile: false,
+          };
+        }
+
+        await updateBook(editingBookId, {
+          title: bookTitle.trim(),
+          subtes: bookSubtes,
+          unitType: bookUnitType,
+          totalUnits: bookTotalUnits,
+          completedUnits: bookCompletedUnits,
+          targetDate: bookTargetDate || profile.targetFinishDate,
+          resourceUrl: cleanedUrl,
+          ...filePatch,
+        });
+      } else {
+        const created = await addBook({
+          title: bookTitle.trim(),
+          subtes: bookSubtes,
+          unitType: bookUnitType,
+          totalUnits: bookTotalUnits,
+          completedUnits: Math.min(bookTotalUnits, Math.max(0, bookCompletedUnits)),
+          targetDate: bookTargetDate || profile.targetFinishDate,
+          resourceUrl: cleanedUrl || undefined,
+          hasLocalFile: false,
+        });
+
+        if (pendingFile) {
+          const saved = await saveModuleFile(created.id, pendingFile);
+          await updateBook(created.id, {
+            fileName: saved.fileName,
+            fileSizeKb: saved.sizeKb,
+            hasLocalFile: true,
+          });
+        }
+      }
+
+      setBookSheetOpen(false);
+    } catch (err) {
+      setBookFormError(err instanceof Error ? err.message : 'Gagal menyimpan e-modul.');
+    } finally {
+      setSavingBook(false);
+    }
+  };
+
+  const closeViewer = () => {
+    if (viewerBlobUrl) {
+      URL.revokeObjectURL(viewerBlobUrl);
+    }
+    setViewerBlobUrl(null);
+    setViewerBook(null);
+    setViewerError(null);
+  };
+
+  const handleOpenLocalFile = async (book: BookModule) => {
+    setViewerError(null);
+    try {
+      const record = await getModuleFile(book.id);
+      if (!record) {
+        setViewerBook(book);
+        setViewerBlobUrl(null);
+        setViewerError(
+          'File PDF ini tersimpan lokal di perangkat tempat kamu meng-upload. Jika buka dari HP/laptop lain, unggah ulang PDF di sini atau tambahkan Link Google Drive lewat tombol Edit.'
+        );
+        return;
+      }
+
+      const blobUrl = URL.createObjectURL(record.blob);
+
+      // On iOS Safari, native PDF viewer in a new tab gives full multi-page scroll & pinch-zoom
+      if (isIosDevice() && record.mimeType === 'application/pdf') {
+        const opened = window.open(blobUrl, '_blank', 'noopener,noreferrer');
+        if (opened) {
+          // Keep blob URL alive while Safari displays it
+          window.setTimeout(() => URL.revokeObjectURL(blobUrl), 10 * 60 * 1000);
+          return;
+        }
+      }
+
+      if (viewerBlobUrl) URL.revokeObjectURL(viewerBlobUrl);
+      setViewerMime(record.mimeType);
+      setViewerBlobUrl(blobUrl);
+      setViewerBook(book);
+    } catch (err) {
+      setViewerBook(book);
+      setViewerError(err instanceof Error ? err.message : 'Gagal membuka file e-modul.');
+    }
   };
 
   const openTopicEditor = (t: SyllabusTopic) => {
@@ -82,6 +304,12 @@ export const LibraryView: React.FC = () => {
     setTopicStatus(t.masteryStatus);
     setTopicVideoUrl(t.videoUrl);
     setTopicAiNotes(t.aiNotes);
+  };
+
+  const getQuickSteps = (unitType: BookUnitType): number[] => {
+    if (unitType === 'soal') return [10, 20, 50];
+    if (unitType === 'halaman') return [5, 10, 20];
+    return [1, 2];
   };
 
   return (
@@ -96,11 +324,11 @@ export const LibraryView: React.FC = () => {
         {subTab === 'books' ? (
           <button
             type="button"
-            onClick={() => setAddBookOpen(true)}
-            className="apple-btn apple-btn--prominent !px-3.5"
+            onClick={openAddBookSheet}
+            className="apple-btn apple-btn--prominent !px-3.5 shrink-0"
           >
             <Plus size={18} />
-            <span className="hidden sm:inline">Tambah Buku</span>
+            <span className="hidden sm:inline">Tambah E-Modul</span>
           </button>
         ) : null}
       </header>
@@ -127,29 +355,37 @@ export const LibraryView: React.FC = () => {
       </div>
 
       {/* ================================================================= */}
-      {/* SUBTAB 1: RAK BUKU & E-MODUL (AUTO-REBALANCE PACE)                */}
+      {/* SUBTAB 1: RAK BUKU & E-MODUL (PDF + LINK + AUTO-REBALANCE PACE)   */}
       {/* ================================================================= */}
       {subTab === 'books' ? (
         <div className="space-y-3.5">
           {books.length === 0 ? (
-            <div className="apple-card text-center py-8 space-y-3">
-              <BookOpen size={28} className="mx-auto" style={{ color: 'var(--label-2)' }} />
-              <p className="font-semibold m-0">Rak Buku &amp; E-Modul masih kosong</p>
-              <p className="text-[0.875rem] m-0" style={{ color: 'var(--label-2)' }}>
-                Tambahkan buku fisik UTBK, PDF e-modul, atau modul ALTO supaya Pacer otomatis menghitung target harianmu menuju akhir Februari.
-              </p>
-              <button
-                type="button"
-                onClick={() => setAddBookOpen(true)}
-                className="apple-btn apple-btn--prominent"
+            <div className="apple-card text-center py-9 space-y-3">
+              <div
+                className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center"
+                style={{ background: '#e8f1ff', color: 'var(--accent-text)' }}
               >
-                <Plus size={18} />
-                <span>Tambah Buku / E-Modul Pertama</span>
-              </button>
+                <BookOpen size={24} />
+              </div>
+              <p className="font-semibold text-[1.0625rem] m-0">Rak Buku &amp; E-Modul masih kosong</p>
+              <p className="text-[0.875rem] m-0 max-w-md mx-auto" style={{ color: 'var(--label-2)' }}>
+                Unggah file <strong>PDF E-Modul</strong> langsung ke perangkat, tempel <strong>Link Google Drive / ALTO</strong>, atau catat buku cetak UTBK-mu agar Auto-Pace menghitung target harian menuju 28 Feb.
+              </p>
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={openAddBookSheet}
+                  className="apple-btn apple-btn--prominent"
+                >
+                  <Plus size={18} />
+                  <span>Tambah Buku / Upload PDF Pertama</span>
+                </button>
+              </div>
             </div>
           ) : (
             books.map((book) => {
               const pace = calculateBookPace(book, logicalToday, tryoutDateSet);
+              const unitShort = book.unitType === 'halaman' ? 'hal' : book.unitType;
               return (
                 <div key={book.id} className="apple-card space-y-3">
                   <div className="flex items-start justify-between gap-2">
@@ -161,38 +397,79 @@ export const LibraryView: React.FC = () => {
                         >
                           {book.subtes === 'ALL' ? '7 Subtes' : book.subtes}
                         </span>
-                        <h2 className="text-[1rem] font-semibold m-0 truncate">{book.title}</h2>
+                        <h2 className="text-[1rem] font-semibold m-0 break-words">{book.title}</h2>
                       </div>
                       <p className="text-[0.8125rem] m-0 mt-1" style={{ color: 'var(--label-2)' }}>
                         Target tamat {formatShortDate(book.targetDate)} · {pace.effectiveDaysLeft} hari efektif tersisa
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => deleteBook(book.id)}
-                      aria-label={`Hapus ${book.title}`}
-                      className="border-0 bg-transparent p-2 cursor-pointer"
-                      style={{ color: 'var(--label-2)' }}
-                    >
-                      <Trash2 size={16} />
-                    </button>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEditBookSheet(book)}
+                        aria-label={`Edit ${book.title}`}
+                        className="border-0 bg-transparent p-2 cursor-pointer"
+                        style={{ color: 'var(--label-2)' }}
+                      >
+                        <Pencil size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteBook(book.id)}
+                        aria-label={`Hapus ${book.title}`}
+                        className="border-0 bg-transparent p-2 cursor-pointer"
+                        style={{ color: 'var(--label-2)' }}
+                      >
+                        <Trash2 size={16} />
+                      </button>
+                    </div>
                   </div>
+
+                  {/* Attached PDF File & External Link Actions */}
+                  {(book.hasLocalFile || book.resourceUrl) ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {book.hasLocalFile ? (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenLocalFile(book)}
+                          className="apple-btn apple-btn--prominent !min-h-[38px] !px-3.5 !text-[0.8125rem]"
+                        >
+                          <FileText size={15} />
+                          <span>
+                            Baca PDF{book.fileSizeKb ? ` (${formatFileSize(book.fileSizeKb)})` : ''}
+                          </span>
+                        </button>
+                      ) : null}
+                      {book.resourceUrl ? (
+                        <a
+                          href={book.resourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="apple-btn apple-btn--tinted !min-h-[38px] !px-3.5 !text-[0.8125rem] no-underline"
+                        >
+                          <Link2 size={15} />
+                          <span>Buka Link E-Modul</span>
+                          <ExternalLink size={13} />
+                        </a>
+                      ) : null}
+                    </div>
+                  ) : null}
 
                   {/* Progress Bar */}
                   <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[0.875rem]">
+                    <div className="flex items-center justify-between gap-2 text-[0.875rem]">
                       <span className="font-semibold tabular-nums">
-                        {book.completedUnits} / {book.totalUnits} {book.unitType} ({pace.percentComplete}%)
+                        {book.completedUnits} / {book.totalUnits} {unitShort} ({pace.percentComplete}%)
                       </span>
                       <span
-                        className="font-semibold"
+                        className="font-semibold text-right"
                         style={{
                           color: book.status === 'completed' ? 'var(--green-text)' : 'var(--accent-text)',
                         }}
                       >
                         {book.status === 'completed'
                           ? 'Tamat!'
-                          : `Pace: ${pace.dailyPace} ${book.unitType}/hari`}
+                          : `Pace: ${pace.dailyPace} ${unitShort}/hari`}
                       </span>
                     </div>
                     <div className="h-2.5 rounded-full overflow-hidden" style={{ background: 'var(--fill-2)' }}>
@@ -207,15 +484,15 @@ export const LibraryView: React.FC = () => {
                   </div>
 
                   {/* Quick Stepper Controls */}
-                  <div className="flex items-center gap-2 pt-1">
-                    {(book.unitType === 'soal' ? [10, 20, 50] : [1, 2]).map((inc) => (
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    {getQuickSteps(book.unitType).map((inc) => (
                       <button
                         key={inc}
                         type="button"
                         onClick={() => updateBookProgress(book.id, book.completedUnits + inc)}
                         className="apple-btn apple-btn--tinted !min-h-[36px] !px-3 !text-[0.8125rem]"
                       >
-                        +{inc} {book.unitType}
+                        +{inc} {unitShort}
                       </button>
                     ))}
                   </div>
@@ -299,14 +576,104 @@ export const LibraryView: React.FC = () => {
         </div>
       ) : null}
 
-      {/* Add Book Sheet */}
+      {/* ================================================================= */}
+      {/* ADD / EDIT BOOK & E-MODUL PDF SHEET                               */}
+      {/* ================================================================= */}
       <AppleSheet
-        open={addBookOpen}
-        onClose={() => setAddBookOpen(false)}
-        title="Tambah Buku / E-Modul UTBK"
-        subtitle="Sistem otomatis menghitung target harian agar tamat tepat waktu"
+        open={bookSheetOpen}
+        onClose={() => setBookSheetOpen(false)}
+        title={editingBookId ? 'Edit Buku / E-Modul' : 'Tambah Buku / E-Modul UTBK'}
+        subtitle="Bisa upload file PDF langsung, tempel link Google Drive/ALTO, atau catat buku cetak"
       >
-        <form onSubmit={handleAddBook} className="space-y-3.5">
+        <form onSubmit={handleSaveBook} className="space-y-3.5">
+          {/* PDF / File Upload Box */}
+          <div
+            className="rounded-[14px] p-3.5 space-y-2.5"
+            style={{ background: '#f1f6ff', border: '1px dashed rgba(0, 110, 230, 0.35)' }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[0.8125rem] font-semibold" style={{ color: 'var(--accent-text)' }}>
+                File PDF / E-Modul (Opsional — Tersimpan Offline)
+              </div>
+            </div>
+
+            {pendingFile ? (
+              <div
+                className="flex items-center justify-between gap-2 rounded-[10px] px-3 py-2"
+                style={{ background: '#ffffff' }}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <FileText size={17} style={{ color: 'var(--accent)' }} className="shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[0.875rem] font-semibold truncate">{pendingFile.name}</div>
+                    <div className="text-[0.75rem]" style={{ color: 'var(--label-2)' }}>
+                      {formatFileSize(Math.max(1, Math.round(pendingFile.size / 1024)))} · Siap disimpan
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPendingFile(null)}
+                  aria-label="Hapus file yang dipilih"
+                  className="border-0 bg-transparent p-1.5 cursor-pointer shrink-0"
+                  style={{ color: 'var(--red-text)' }}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            ) : existingFileName && !removeExistingFile ? (
+              <div
+                className="flex items-center justify-between gap-2 rounded-[10px] px-3 py-2"
+                style={{ background: '#ffffff' }}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <FileText size={17} style={{ color: 'var(--green)' }} className="shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[0.875rem] font-semibold truncate">{existingFileName}</div>
+                    <div className="text-[0.75rem]" style={{ color: 'var(--label-2)' }}>
+                      {existingFileSizeKb ? `${formatFileSize(existingFileSizeKb)} · ` : ''}Tersimpan di perangkat
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => pdfInputRef.current?.click()}
+                    className="apple-btn apple-btn--tinted !min-h-[32px] !px-2.5 !text-[0.75rem]"
+                  >
+                    Ganti
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRemoveExistingFile(true)}
+                    aria-label="Hapus file PDF tersimpan"
+                    className="border-0 bg-transparent p-1.5 cursor-pointer"
+                    style={{ color: 'var(--red-text)' }}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => pdfInputRef.current?.click()}
+                className="apple-btn apple-btn--tinted w-full !bg-white"
+              >
+                <Upload size={17} className="shrink-0" />
+                <span>Pilih File PDF / E-Modul</span>
+              </button>
+            )}
+
+            <input
+              ref={pdfInputRef}
+              type="file"
+              accept=".pdf,application/pdf,image/*"
+              onChange={handleFilePicked}
+              className="hidden"
+            />
+          </div>
+
           <div>
             <label htmlFor="bk-title" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
               Nama Buku / E-Modul / Paket
@@ -314,7 +681,7 @@ export const LibraryView: React.FC = () => {
             <input
               id="bk-title"
               type="text"
-              placeholder="mis. Buku Wangsite PM 2027 / E-Modul ALTO PK"
+              placeholder="mis. E-Modul PM ALTO / Buku Wangsite 2027"
               value={bookTitle}
               onChange={(e) => setBookTitle(e.target.value)}
               className="apple-field"
@@ -322,8 +689,27 @@ export const LibraryView: React.FC = () => {
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
+          <div>
+            <label htmlFor="bk-url" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
+              Link E-Modul (Google Drive / ALTO / Notion — Opsional)
+            </label>
+            <input
+              id="bk-url"
+              type="url"
+              inputMode="url"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder="https://drive.google.com/file/d/..."
+              value={bookResourceUrl}
+              onChange={(e) => setBookResourceUrl(e.target.value)}
+              className="apple-field"
+            />
+          </div>
+
+          {/* Responsive 1-col on narrow iPhone, 2-col on wider screens — prevents date/select clipping! */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="min-w-0">
               <label htmlFor="bk-subtes" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
                 Cakupan Subtes
               </label>
@@ -333,7 +719,7 @@ export const LibraryView: React.FC = () => {
                 onChange={(e) => setBookSubtes(e.target.value as SubtesCode | 'ALL')}
                 className="apple-field"
               >
-                <option value="ALL">Campuran (7 Subtes)</option>
+                <option value="ALL">Semua (7 Subtes)</option>
                 {SUBTES_LIST.map((s) => (
                   <option key={s.code} value={s.code}>
                     {s.code} — {s.shortName}
@@ -341,39 +727,41 @@ export const LibraryView: React.FC = () => {
                 ))}
               </select>
             </div>
-            <div>
+            <div className="min-w-0">
               <label htmlFor="bk-unit" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
                 Satuan Target
               </label>
               <select
                 id="bk-unit"
                 value={bookUnitType}
-                onChange={(e) => setBookUnitType(e.target.value as 'soal' | 'bab')}
+                onChange={(e) => setBookUnitType(e.target.value as BookUnitType)}
                 className="apple-field"
               >
                 <option value="soal">Jumlah Soal</option>
+                <option value="halaman">Jumlah Halaman (PDF/Buku)</option>
                 <option value="bab">Jumlah Bab / Paket</option>
               </select>
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="min-w-0">
               <label htmlFor="bk-total" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
-                Total {bookUnitType === 'soal' ? 'Soal' : 'Bab'}
+                Total {UNIT_LABELS[bookUnitType]}
               </label>
               <input
                 id="bk-total"
                 type="number"
+                inputMode="numeric"
                 min={1}
-                max={10000}
+                max={20000}
                 value={bookTotalUnits}
                 onChange={(e) => setBookTotalUnits(Math.max(1, Number(e.target.value) || 1))}
                 className="apple-field font-semibold"
                 required
               />
             </div>
-            <div>
+            <div className="min-w-0">
               <label htmlFor="bk-date" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
                 Target Tamat
               </label>
@@ -388,18 +776,155 @@ export const LibraryView: React.FC = () => {
             </div>
           </div>
 
+          {editingBookId ? (
+            <div>
+              <label htmlFor="bk-done" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
+                Sudah Selesai ({UNIT_LABELS[bookUnitType]})
+              </label>
+              <input
+                id="bk-done"
+                type="number"
+                inputMode="numeric"
+                min={0}
+                max={bookTotalUnits}
+                value={bookCompletedUnits}
+                onChange={(e) =>
+                  setBookCompletedUnits(Math.max(0, Math.min(bookTotalUnits, Number(e.target.value) || 0)))
+                }
+                className="apple-field font-semibold"
+              />
+            </div>
+          ) : null}
+
+          {bookFormError ? (
+            <div
+              className="rounded-[12px] p-3 text-[0.8125rem] flex items-start gap-2"
+              style={{ background: 'rgba(255,59,48,0.12)', color: 'var(--red-text)' }}
+            >
+              <AlertCircle size={16} className="shrink-0 mt-0.5" />
+              <span>{bookFormError}</span>
+            </div>
+          ) : null}
+
           <div className="flex gap-2.5 pt-1">
-            <button type="button" onClick={() => setAddBookOpen(false)} className="apple-btn apple-btn--tinted flex-1">
+            <button type="button" onClick={() => setBookSheetOpen(false)} className="apple-btn apple-btn--tinted flex-1">
               Batal
             </button>
-            <button type="submit" className="apple-btn apple-btn--prominent flex-[2]">
-              Simpan ke Library
+            <button type="submit" disabled={savingBook} className="apple-btn apple-btn--prominent flex-[2]">
+              {savingBook
+                ? 'Menyimpan...'
+                : editingBookId
+                  ? 'Simpan Perubahan'
+                  : 'Simpan ke Library'}
             </button>
           </div>
         </form>
       </AppleSheet>
 
-      {/* Edit Syllabus Topic Sheet */}
+      {/* ================================================================= */}
+      {/* BUILT-IN PDF / E-MODUL VIEWER MODAL                               */}
+      {/* ================================================================= */}
+      <AppleSheet
+        open={Boolean(viewerBook)}
+        onClose={closeViewer}
+        wide
+        title={viewerBook?.title || 'Baca E-Modul'}
+        subtitle={
+          viewerBook?.fileName
+            ? `${viewerBook.fileName}${viewerBook.fileSizeKb ? ` · ${formatFileSize(viewerBook.fileSizeKb)}` : ''}`
+            : undefined
+        }
+      >
+        {viewerError ? (
+          <div className="space-y-4 py-2">
+            <div
+              className="rounded-[14px] p-3.5 text-[0.875rem] flex items-start gap-2.5"
+              style={{ background: 'rgba(255,149,0,0.12)', color: 'var(--orange-text)' }}
+            >
+              <AlertCircle size={18} className="shrink-0 mt-0.5" />
+              <span>{viewerError}</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {viewerBook?.resourceUrl ? (
+                <a
+                  href={viewerBook.resourceUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="apple-btn apple-btn--prominent no-underline flex-1"
+                >
+                  <ExternalLink size={16} />
+                  <span>Buka Link E-Modul</span>
+                </a>
+              ) : null}
+              {viewerBook ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = viewerBook;
+                    closeViewer();
+                    openEditBookSheet(target);
+                  }}
+                  className="apple-btn apple-btn--tinted flex-1"
+                >
+                  <Upload size={16} />
+                  <span>Upload PDF di Perangkat Ini</span>
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : viewerBlobUrl ? (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {viewerBook
+                  ? getQuickSteps(viewerBook.unitType).map((inc) => {
+                      const uShort = viewerBook.unitType === 'halaman' ? 'hal' : viewerBook.unitType;
+                      return (
+                        <button
+                          key={inc}
+                          type="button"
+                          onClick={() => updateBookProgress(viewerBook.id, viewerBook.completedUnits + inc)}
+                          className="apple-btn apple-btn--tinted !min-h-[36px] !px-3 !text-[0.8125rem]"
+                        >
+                          +{inc} {uShort}
+                        </button>
+                      );
+                    })
+                  : null}
+              </div>
+              <a
+                href={viewerBlobUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="apple-btn apple-btn--prominent !min-h-[36px] !px-3.5 !text-[0.8125rem] no-underline"
+              >
+                <ExternalLink size={15} />
+                <span>Buka Layar Penuh</span>
+              </a>
+            </div>
+
+            {viewerMime.startsWith('image/') ? (
+              <img
+                src={viewerBlobUrl}
+                alt={viewerBook?.title || 'E-Modul'}
+                className="w-full max-h-[68dvh] object-contain rounded-[14px]"
+                style={{ background: 'var(--fill-2)' }}
+              />
+            ) : (
+              <iframe
+                src={viewerBlobUrl}
+                title={viewerBook?.title || 'PDF E-Modul'}
+                className="w-full h-[68dvh] rounded-[14px] border-0"
+                style={{ background: 'var(--fill-2)' }}
+              />
+            )}
+          </div>
+        ) : null}
+      </AppleSheet>
+
+      {/* ================================================================= */}
+      {/* EDIT SYLLABUS TOPIC SHEET                                         */}
+      {/* ================================================================= */}
       <AppleSheet
         open={Boolean(editingTopic)}
         onClose={() => setEditingTopic(null)}

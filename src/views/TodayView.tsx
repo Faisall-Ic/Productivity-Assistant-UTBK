@@ -305,16 +305,33 @@ export const TodayView: React.FC<TodayViewProps> = ({ onNavigate }) => {
                 Lihat Semua
               </button>
             </div>
-            {activeBookPaces.map(({ book, pace }) => (
-              <div key={book.id} className="flex items-center justify-between gap-2 text-[0.875rem]">
-                <span className="truncate font-medium">{book.title}</span>
-                <span className="shrink-0 font-semibold" style={{ color: 'var(--accent-text)' }}>
-                  {pace.dailyPace} {book.unitType}/hari · {pace.percentComplete}%
-                </span>
-              </div>
-            ))}
+            {activeBookPaces.map(({ book, pace }) => {
+              const unitShort = book.unitType === 'halaman' ? 'hal' : book.unitType;
+              return (
+                <div key={book.id} className="flex items-center justify-between gap-2 text-[0.875rem]">
+                  <span className="truncate font-medium">{book.title}</span>
+                  <span className="shrink-0 font-semibold" style={{ color: 'var(--accent-text)' }}>
+                    {pace.dailyPace} {unitShort}/hari · {pace.percentComplete}%
+                  </span>
+                </div>
+              );
+            })}
           </div>
-        ) : null}
+        ) : (
+          <button
+            type="button"
+            onClick={() => onNavigate('library')}
+            className="w-full rounded-[14px] p-3 border-0 cursor-pointer flex items-center justify-between gap-2 text-left"
+            style={{ background: 'var(--fill-2)' }}
+          >
+            <span className="text-[0.8125rem] font-medium" style={{ color: 'var(--label-2)' }}>
+              Belum ada buku/e-modul PDF — tambah di Library agar Auto-Pace aktif
+            </span>
+            <span className="text-[0.8125rem] font-semibold whitespace-nowrap shrink-0" style={{ color: 'var(--accent-text)' }}>
+              + Tambah
+            </span>
+          </button>
+        )}
 
         {/* Primary Action Row (Max 2 buttons per Apple HIG!) */}
         <div className="grid grid-cols-2 gap-2.5">
@@ -816,9 +833,7 @@ export const TodayView: React.FC<TodayViewProps> = ({ onNavigate }) => {
                 type="button"
                 className="apple-list-row cursor-pointer"
                 onClick={async () => {
-                  if (!todayLog.workout.done) {
-                    await toggleWorkout(preset.label, preset.duration);
-                  }
+                  await toggleWorkout(preset.label, preset.duration, true);
                   setWorkoutSheetOpen(false);
                 }}
               >

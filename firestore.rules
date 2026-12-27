@@ -84,11 +84,15 @@ rules_version = '2';
 //    Fields:
 //      - title: string (required, 1..200 chars)
 //      - subtes: string (required, 1..60 chars)
-//      - unitType: string (required, enum: 'soal' | 'bab' | 'halaman' | 'paket')
+//      - unitType: string (required, enum: 'soal' | 'halaman' | 'bab')
 //      - totalUnits: int (required, 1..50000)
 //      - completedUnits: int (required, 0..50000)
 //      - targetDate: string | null (optional, '' or YYYY-MM-DD)
 //      - status: string (required, enum: 'active' | 'completed' | 'paused' | 'archived')
+//      - resourceUrl: string | null (optional, '' or http(s) URL <= 1000 chars)
+//      - fileName: string | null (optional, 0..260 chars)
+//      - fileSizeKb: number | null (optional, 0..5000000)
+//      - hasLocalFile: bool | null (optional)
 //      - createdAt: timestamp | ISO-8601 string (required, immutable)
 //      - updatedAt: timestamp | ISO-8601 string | null (optional)
 //
@@ -218,18 +222,18 @@ service cloud.firestore {
              email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
     }
 
-    function isValidUrl(url) {
+    function isValidUrl(url, maxLen) {
       return url is string &&
              url.size() >= 8 &&
-             url.size() <= 500 &&
+             url.size() <= maxLen &&
              url.matches("^https?://[^\\s]+$");
     }
 
-    function isValidOptionalUrl(data, field) {
+    function isValidOptionalUrl(data, field, maxLen) {
       return !(field in data) ||
              data[field] == null ||
              data[field] == '' ||
-             isValidUrl(data[field]);
+             isValidUrl(data[field], maxLen);
     }
 
     // YYYY-MM-DD (validates format and month/day ranges)
@@ -562,6 +566,10 @@ service cloud.firestore {
                'completedUnits',
                'targetDate',
                'status',
+               'resourceUrl',
+               'fileName',
+               'fileSizeKb',
+               'hasLocalFile',
                'createdAt',
                'updatedAt'
              ]) &&
@@ -576,11 +584,15 @@ service cloud.firestore {
              ]) &&
              isValidString(data.title, 1, 200) &&
              isValidString(data.subtes, 1, 60) &&
-             data.unitType in ['soal', 'bab', 'halaman', 'paket'] &&
+             data.unitType in ['soal', 'halaman', 'bab'] &&
              isValidIntRange(data.totalUnits, 1, 50000) &&
              isValidIntRange(data.completedUnits, 0, 50000) &&
              isValidOptionalDateOnly(data, 'targetDate') &&
              data.status in ['active', 'completed', 'paused', 'archived'] &&
+             isValidOptionalUrl(data, 'resourceUrl', 1000) &&
+             isValidOptionalString(data, 'fileName', 0, 260) &&
+             isValidOptionalNumber(data, 'fileSizeKb', 0, 5000000) &&
+             isValidOptionalBool(data, 'hasLocalFile') &&
              isValidDateTimeValue(data.createdAt) &&
              isValidOptionalDateTime(data, 'updatedAt');
     }
@@ -606,7 +618,7 @@ service cloud.firestore {
              isValidString(data.chapterName, 1, 200) &&
              (isValidString(data.priority, 1, 20) || isValidIntRange(data.priority, 0, 5)) &&
              isValidString(data.masteryStatus, 1, 30) &&
-             isValidOptionalUrl(data, 'videoUrl') &&
+             isValidOptionalUrl(data, 'videoUrl', 500) &&
              isValidOptionalString(data, 'aiNotes', 0, 10000) &&
              isValidOptionalInt(data, 'order', 0, 1000) &&
              isValidOptionalDateTime(data, 'updatedAt');

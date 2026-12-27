@@ -478,7 +478,46 @@ export const DrillView: React.FC = () => {
                 <p className="text-[0.9375rem] m-0 max-w-md mx-auto" style={{ color: 'var(--label-2)' }}>
                   Kamu menuntaskan 4 level (Clone 1 → Clone 2 → Twist → HOTS) dalam {activeLadder.attempts.length} soal. Progres drill harian dan bonus Reward Wallet sudah ditambahkan otomatis!
                 </p>
-                <div className="pt-2">
+                <div className="pt-2 flex flex-wrap justify-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={aiLoading}
+                    onClick={async () => {
+                      setAiLoading(true);
+                      setAiError(null);
+                      try {
+                        const token = await getIdToken();
+                        const res = await callAiApi<NextQuestionResponse>(
+                          {
+                            action: 'next_question',
+                            subtes: activeLadder.subtes,
+                            topicName: activeLadder.topicName,
+                            originalQuestionMd: activeLadder.originalQuestionMd,
+                            coreConceptMd: activeLadder.coreConceptMd,
+                            targetLevel: 4,
+                            isRemedial: true,
+                            previousMistakeReason: 'Review ulang / latihan pemantapan di hari Minggu.',
+                          },
+                          token
+                        );
+                        await saveMasteryLadder({
+                          ...activeLadder,
+                          status: 'active',
+                          currentLevel: 4,
+                          currentQuestion: res.question,
+                        });
+                        resetInteractiveState();
+                      } catch (err) {
+                        setAiError(err instanceof Error ? err.message : 'Gagal membuat soal latihan ulang.');
+                      } finally {
+                        setAiLoading(false);
+                      }
+                    }}
+                    className="apple-btn apple-btn--tinted"
+                  >
+                    {aiLoading ? <Loader2 size={17} className="animate-spin" /> : <RefreshCw size={17} />}
+                    <span>Latih Ulang Level 4 (HOTS)</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -1081,19 +1120,24 @@ export const DrillView: React.FC = () => {
                     >
                       {l.needsSundayReview ? 'Tandai Selesai Review Minggu' : 'Masukkan ke Review Minggu'}
                     </button>
-                    {l.status === 'active' ? (
-                      <button
-                        type="button"
-                        onClick={() => {
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (l.status === 'mastered') {
+                          // Allow Sunday re-drill / replay of a mastered topic starting cleanly at Level 1 or viewing details
                           setActiveLadderId(l.id);
                           setSubTab('ladder');
                           resetInteractiveState();
-                        }}
-                        className="apple-btn apple-btn--prominent !min-h-[36px] !px-3.5 !text-[0.8125rem]"
-                      >
-                        Lanjutkan Ladder
-                      </button>
-                    ) : null}
+                        } else {
+                          setActiveLadderId(l.id);
+                          setSubTab('ladder');
+                          resetInteractiveState();
+                        }
+                      }}
+                      className="apple-btn apple-btn--prominent !min-h-[36px] !px-3.5 !text-[0.8125rem]"
+                    >
+                      {l.status === 'active' ? 'Lanjutkan Ladder' : 'Lihat Detail / Latih Ulang'}
+                    </button>
                   </div>
                 </div>
               ))}

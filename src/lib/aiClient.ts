@@ -180,7 +180,73 @@ Kembalikan HANYA JSON valid:
   const json = await res.json();
   const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text;
   if (!rawText) throw new Error('Gemini tidak mengembalikan jawaban.');
-  return JSON.parse(rawText);
+  return safeParseAiJson(rawText);
+}
+
+function safeParseAiJson(raw: string): unknown {
+  const cleaned = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1));
+    }
+    throw new Error('Format respons AI kurang rapi. Coba klik lagi ya.');
+  }
+}
+
+export async function checkAiConnection(idToken: string | null): Promise<{
+  ok: boolean;
+  source: 'vercel_env' | 'local_key' | 'none';
+  message: string;
+}> {
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (idToken) headers.Authorization = `Bearer ${idToken}`;
+    const res = await fetch('/api/ai', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action: 'ping' }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { model?: string };
+      return {
+        ok: true,
+        source: 'vercel_env',
+        message: `Server AI Vercel aktif (${data.model || 'gemini-2.5-flash'}) — siap dipakai di iPhone & laptop!`,
+      };
+    }
+    if (res.status !== 404) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      return {
+        ok: false,
+        source: 'none',
+        message: err.error || `Server AI mengembalikan status ${res.status}.`,
+      };
+    }
+  } catch {
+    // local dev without serverless function
+  }
+
+  const localKey = getLocalGeminiKey();
+  if (localKey) {
+    return {
+      ok: true,
+      source: 'local_key',
+      message: 'Gemini API Key lokal tersimpan & siap dipakai untuk tes lokal.',
+    };
+  }
+  return {
+    ok: false,
+    source: 'none',
+    message: 'Belum ada koneksi AI. Tempel Gemini API Key di kolom atas (lokal) atau set GEMINI_API_KEY di Vercel.',
+  };
 }
 
 export async function callAiApi<T>(payload: AiRequest, idToken: string | null): Promise<T> {
@@ -218,6 +284,6 @@ export async function callAiApi<T>(payload: AiRequest, idToken: string | null): 
   }
 
   throw new Error(
-    'Endpoint /api/ai belum aktif di lokal. Deploy ke Vercel (set GEMINI_API_KEY) atau masukkan Gemini API Key gratis di menu Settings -> AI Dev Key untuk tes lokal!'
+    'Endpoint /api/ai belum aktif di lokal. Deploy ke Vercel (set GEMINI_API_KEY) atau masukkan Gemini API Key gratis di menu Settings -> Gemini API Key untuk tes lokal!'
   );
 }

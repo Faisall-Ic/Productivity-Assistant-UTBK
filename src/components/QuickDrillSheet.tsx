@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AppleSheet } from './AppleSheet';
 import { SUBTES_LIST } from '../data/syllabusSeed';
 import { useApp } from '../context/AppContext';
@@ -26,6 +26,16 @@ export const QuickDrillSheet: React.FC<QuickDrillSheetProps> = ({
   const [topicName, setTopicName] = useState<string>('');
   const [source, setSource] = useState<string>('Modul ALTO / Buku');
   const [saving, setSaving] = useState(false);
+
+  // Keep selected book synchronized whenever user adds/deletes books in Library
+  useEffect(() => {
+    if (!open) return;
+    if (bookId && !activeBooks.some((b) => b.id === bookId)) {
+      setBookId(activeBooks[0]?.id ?? '');
+    } else if (!bookId && activeBooks.length > 0) {
+      setBookId(activeBooks[0].id);
+    }
+  }, [open, activeBooks, bookId]);
 
   const previewReward = totalSoal * profile.rewardMinutesPerSoal;
 
@@ -85,7 +95,7 @@ export const QuickDrillSheet: React.FC<QuickDrillSheetProps> = ({
         </div>
 
         <div className="grid grid-cols-3 gap-2.5">
-          <div>
+          <div className="min-w-0">
             <label htmlFor="qd-total" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
               Total Soal
             </label>
@@ -104,7 +114,7 @@ export const QuickDrillSheet: React.FC<QuickDrillSheetProps> = ({
               required
             />
           </div>
-          <div>
+          <div className="min-w-0">
             <label htmlFor="qd-correct" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
               Benar
             </label>
@@ -119,7 +129,7 @@ export const QuickDrillSheet: React.FC<QuickDrillSheetProps> = ({
               required
             />
           </div>
-          <div>
+          <div className="min-w-0">
             <label htmlFor="qd-dur" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
               Durasi (mnt)
             </label>

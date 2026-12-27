@@ -6,6 +6,7 @@ interface AppleSheetProps {
   onClose: () => void;
   title: string;
   subtitle?: string;
+  wide?: boolean;
   children: React.ReactNode;
 }
 
@@ -20,9 +21,11 @@ export const AppleSheet: React.FC<AppleSheetProps> = ({
   onClose,
   title,
   subtitle,
+  wide = false,
   children,
 }) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
 
   useEffect(() => {
@@ -31,6 +34,8 @@ export const AppleSheet: React.FC<AppleSheetProps> = ({
 
     if (open && !dialog.open) {
       dialog.showModal();
+      // Place focus cleanly on the sheet container so iOS Safari does not draw a blue ring on the X button
+      panelRef.current?.focus({ preventScroll: true });
     } else if (!open && dialog.open) {
       dialog.close();
     }
@@ -81,11 +86,11 @@ export const AppleSheet: React.FC<AppleSheetProps> = ({
   return (
     <dialog
       ref={dialogRef}
-      className="apple-dialog"
+      className={`apple-dialog${wide ? ' apple-dialog--wide' : ''}`}
       aria-labelledby={titleId}
       {...({ closedby: 'any' } as Record<string, string>)}
     >
-      <div className="apple-dialog-panel">
+      <div ref={panelRef} tabIndex={-1} className="apple-dialog-panel">
         <div className="apple-grabber sm:hidden" aria-hidden="true" />
         <div className="flex items-start justify-between gap-3 mb-4">
           <div>

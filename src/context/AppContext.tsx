@@ -16,6 +16,7 @@ import {
   createDefaultProfile,
   createEmptyDailyLog,
 } from '../lib/pacer';
+import { clearAllModuleFiles, deleteModuleFile } from '../lib/pdfStore';
 import type {
   BookModule,
   DailyLog,
@@ -32,7 +33,10 @@ import type {
 } from '../types/models';
 
 const LOCAL_STORE_KEY = 'fpa_local_state_v1';
+const DUMMY_CLEANUP_FLAG = 'fpa_dummy_cleaned_v1';
 const ALLOWED_EMAIL = 'faisalworkwithai@gmail.com';
+const LEGACY_DUMMY_BOOK_IDS = new Set(['book_alto_paket', 'book_pm_pk']);
+const LEGACY_DUMMY_TASK_IDS = new Set(['task_starter_1', 'task_starter_2', 'task_starter_3']);
 
 function cleanForFirestore<T extends object>(obj: T, stripId = true): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -56,7 +60,6 @@ interface LocalBundle {
 }
 
 function makeStarterBundle(): LocalBundle {
-  const now = new Date().toISOString();
   const today = getLogicalDate();
   const profile = createDefaultProfile();
   profile.syllabusSeeded = true;
@@ -68,68 +71,9 @@ function makeStarterBundle(): LocalBundle {
     },
     drillSessions: [],
     masteryLadders: [],
-    books: [
-      {
-        id: 'book_alto_paket',
-        title: 'Modul & Bank Soal ALTO UTBK',
-        subtes: 'ALL',
-        unitType: 'soal',
-        totalUnits: 1200,
-        completedUnits: 0,
-        targetDate: '2027-02-28',
-        status: 'active',
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        id: 'book_pm_pk',
-        title: 'E-Modul Fokus Kuantitatif & PM',
-        subtes: 'PM',
-        unitType: 'soal',
-        totalUnits: 600,
-        completedUnits: 0,
-        targetDate: '2027-02-28',
-        status: 'active',
-        createdAt: now,
-        updatedAt: now,
-      },
-    ],
+    books: [],
     syllabus: buildInitialSyllabus(),
-    tasks: [
-      {
-        id: 'task_starter_1',
-        title: 'Tambah semua buku fisik & e-modul UTBK yang kamu punya di tab Library',
-        category: 'UTBK',
-        priority: 'P0',
-        dueDate: today,
-        done: false,
-        notes: 'Biar Pacer otomatis hitung target soal harian sampai 28 Feb!',
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        id: 'task_starter_2',
-        title: 'Coba foto 1 soal sulit di tab Drill -> AI Mastery Ladder',
-        category: 'UTBK',
-        priority: 'P1',
-        dueDate: today,
-        done: false,
-        notes: 'Tes alur 4 level (Clone 1 -> Clone 2 -> Twist -> HOTS).',
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        id: 'task_starter_3',
-        title: 'Tandai jadwal Tryout terdekat di tab Tasks -> Kalender Tryout',
-        category: 'UTBK',
-        priority: 'P1',
-        dueDate: today,
-        done: false,
-        notes: 'Hari Tryout otomatis meliburkan kuota drill harian.',
-        createdAt: now,
-        updatedAt: now,
-      },
-    ],
+    tasks: [],
     tryoutDays: {},
   };
 }
@@ -140,14 +84,27 @@ function loadLocalBundle(): LocalBundle {
     if (!raw) return makeStarterBundle();
     const parsed = JSON.parse(raw) as Partial<LocalBundle>;
     const fallback = makeStarterBundle();
+
+    let books = parsed.books ?? [];
+    let tasks = parsed.tasks ?? [];
+
+    // One-time cleanup: strip untouched legacy dummy books/tasks from earlier V1 preview
+    if (!localStorage.getItem(DUMMY_CLEANUP_FLAG)) {
+      books = books.filter(
+        (b) => !(LEGACY_DUMMY_BOOK_IDS.has(b.id) && (b.completedUnits ?? 0) === 0)
+      );
+      tasks = tasks.filter((t) => !LEGACY_DUMMY_TASK_IDS.has(t.id));
+      localStorage.setItem(DUMMY_CLEANUP_FLAG, '1');
+    }
+
     return {
       profile: { ...fallback.profile, ...(parsed.profile ?? {}) },
       dailyLogs: parsed.dailyLogs ?? fallback.dailyLogs,
       drillSessions: parsed.drillSessions ?? [],
       masteryLadders: parsed.masteryLadders ?? [],
-      books: parsed.books ?? fallback.books,
+      books,
       syllabus: parsed.syllabus && parsed.syllabus.length > 0 ? parsed.syllabus : fallback.syllabus,
-      tasks: parsed.tasks ?? fallback.tasks,
+      tasks,
       tryoutDays: parsed.tryoutDays ?? {},
     };
   } catch {
@@ -196,7 +153,7 @@ interface AppContextValue {
   logDrillSession: (input: LogDrillInput) => Promise<void>;
   startRewardTimer: () => Promise<void>;
   pauseRewardTimer: () => Promise<void>;
-  toggleWorkout: (type?: string, durationMinutes?: number) => Promise<void>;
+  toggleWorkout: (type?: string, durationMinutes?: number, forceDone?: boolean) => Promise<void>;
   saveReading: (pages: number, bookTitle: string, note: string) => Promise<void>;
   toggleTryoutChecklist: (key: 'simulationDone' | 'scoreLogged' | 'mistakesCaptured') => Promise<void>;
   toggleEvalChecklist: (key: 'mistakesReviewed' | 'weakRedrilled' | 'nextWeekPlanned') => Promise<void>;
@@ -205,7 +162,25 @@ interface AppContextValue {
   toggleLadderSundayReview: (ladderId: string) => Promise<void>;
   deleteMasteryLadder: (ladderId: string) => Promise<void>;
 
-  addBook: (book: Omit<BookModule, 'id' | 'createdAt' | 'updatedAt' | 'status'>) => Promise<void>;
+  addBook: (book: Omit<BookModule, 'id' | 'createdAt' | 'updatedAt' | 'status'>) => Promise<BookModule>;
+  updateBook: (
+    bookId: string,
+    patch: Partial<
+      Pick<
+        BookModule,
+        | 'title'
+        | 'subtes'
+        | 'unitType'
+        | 'totalUnits'
+        | 'completedUnits'
+        | 'targetDate'
+        | 'resourceUrl'
+        | 'fileName'
+        | 'fileSizeKb'
+        | 'hasLocalFile'
+      >
+    >
+  ) => Promise<void>;
   updateBookProgress: (bookId: string, completedUnits: number) => Promise<void>;
   deleteBook: (bookId: string) => Promise<void>;
 
@@ -223,6 +198,7 @@ interface AppContextValue {
 
   exportBackupJson: () => string;
   importBackupJson: (jsonText: string) => Promise<void>;
+  resetAllLocalData: () => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -585,11 +561,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [todayLog, persistDailyLog]);
 
   const toggleWorkout = useCallback(
-    async (type?: string, durationMinutes?: number) => {
-      const nextDone = !todayLog.workout.done;
-      const bonusDelta = nextDone
-        ? bundle.profile.workoutBonusMinutes
-        : -bundle.profile.workoutBonusMinutes;
+    async (type?: string, durationMinutes?: number, forceDone?: boolean) => {
+      const nextDone = forceDone !== undefined ? forceDone : !todayLog.workout.done;
+      const bonusDelta =
+        nextDone && !todayLog.workout.done
+          ? bundle.profile.workoutBonusMinutes
+          : !nextDone && todayLog.workout.done
+            ? -bundle.profile.workoutBonusMinutes
+            : 0;
       await persistDailyLog({
         ...todayLog,
         earnedRewardMinutes: Math.max(0, todayLog.earnedRewardMinutes + bonusDelta),
@@ -708,7 +687,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const addBook = useCallback(
-    async (input: Omit<BookModule, 'id' | 'createdAt' | 'updatedAt' | 'status'>) => {
+    async (input: Omit<BookModule, 'id' | 'createdAt' | 'updatedAt' | 'status'>): Promise<BookModule> => {
       const now = new Date().toISOString();
       const id = `book_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const item: BookModule = {
@@ -722,19 +701,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (isCloud && user && db) {
         await setDoc(doc(db, 'users', user.uid, 'books', id), cleanForFirestore(item));
       }
+      return item;
     },
     [isCloud, user]
   );
 
-  const updateBookProgress = useCallback(
-    async (bookId: string, completedUnits: number) => {
+  const updateBook = useCallback(
+    async (
+      bookId: string,
+      patch: Partial<
+        Pick<
+          BookModule,
+          | 'title'
+          | 'subtes'
+          | 'unitType'
+          | 'totalUnits'
+          | 'completedUnits'
+          | 'targetDate'
+          | 'resourceUrl'
+          | 'fileName'
+          | 'fileSizeKb'
+          | 'hasLocalFile'
+        >
+      >
+    ) => {
       const target = bundle.books.find((b) => b.id === bookId);
       if (!target) return;
-      const clamped = Math.max(0, Math.min(target.totalUnits, Math.round(completedUnits)));
+      const nextTotal = Math.max(1, Math.round(patch.totalUnits ?? target.totalUnits));
+      const nextCompleted = Math.max(
+        0,
+        Math.min(nextTotal, Math.round(patch.completedUnits ?? target.completedUnits))
+      );
       const updated: BookModule = {
         ...target,
-        completedUnits: clamped,
-        status: clamped >= target.totalUnits ? 'completed' : 'active',
+        ...patch,
+        totalUnits: nextTotal,
+        completedUnits: nextCompleted,
+        status: nextCompleted >= nextTotal ? 'completed' : 'active',
         updatedAt: new Date().toISOString(),
       };
       setBundle((prev) => ({
@@ -748,9 +751,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [bundle.books, isCloud, user]
   );
 
+  const updateBookProgress = useCallback(
+    async (bookId: string, completedUnits: number) => {
+      await updateBook(bookId, { completedUnits });
+    },
+    [updateBook]
+  );
+
   const deleteBook = useCallback(
     async (bookId: string) => {
       setBundle((prev) => ({ ...prev, books: prev.books.filter((b) => b.id !== bookId) }));
+      await deleteModuleFile(bookId);
       if (isCloud && user && db) {
         await deleteDoc(doc(db, 'users', user.uid, 'books', bookId));
       }
@@ -869,6 +880,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const removeTryoutDay = useCallback(
     async (dateIso: string) => {
+      const remainingSet = new Set(Object.keys(bundle.tryoutDays).filter((d) => d !== dateIso));
       setBundle((prev) => {
         const next = { ...prev.tryoutDays };
         delete next[dateIso];
@@ -877,20 +889,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (isCloud && user && db) {
         await deleteDoc(doc(db, 'users', user.uid, 'tryoutDays', dateIso));
       }
+      if (dateIso === logicalToday && todayLog.dayMode === 'tryout_day') {
+        const restoredMode = getDefaultDayMode(logicalToday, remainingSet);
+        const restoredTarget = bundle.profile.dayModeDefaults[restoredMode];
+        await persistDailyLog({
+          ...todayLog,
+          dayMode: restoredMode,
+          targetSoal: restoredTarget,
+          allClearUnlocked: restoredTarget > 0 && todayLog.completedSoal >= restoredTarget,
+        });
+      }
     },
-    [isCloud, user]
+    [bundle.tryoutDays, bundle.profile.dayModeDefaults, isCloud, user, logicalToday, todayLog, persistDailyLog]
   );
 
   const exportBackupJson = useCallback(() => JSON.stringify(bundle, null, 2), [bundle]);
 
   const importBackupJson = useCallback(
     async (jsonText: string) => {
-      const parsed = JSON.parse(jsonText) as LocalBundle;
+      const parsed = JSON.parse(jsonText) as Partial<LocalBundle>;
       if (!parsed || !parsed.profile) throw new Error('File backup tidak valid.');
-      setBundle(parsed);
+      const fresh = makeStarterBundle();
+      setBundle({
+        profile: { ...fresh.profile, ...parsed.profile },
+        dailyLogs: parsed.dailyLogs ?? fresh.dailyLogs,
+        drillSessions: parsed.drillSessions ?? [],
+        masteryLadders: parsed.masteryLadders ?? [],
+        books: parsed.books ?? [],
+        syllabus: parsed.syllabus && parsed.syllabus.length > 0 ? parsed.syllabus : fresh.syllabus,
+        tasks: parsed.tasks ?? [],
+        tryoutDays: parsed.tryoutDays ?? {},
+      });
     },
     []
   );
+
+  const resetAllLocalData = useCallback(async () => {
+    await clearAllModuleFiles();
+    const fresh = makeStarterBundle();
+    setBundle(fresh);
+    try {
+      localStorage.setItem(LOCAL_STORE_KEY, JSON.stringify(fresh));
+      localStorage.setItem(DUMMY_CLEANUP_FLAG, '1');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const value: AppContextValue = {
     mode: isCloud ? 'cloud' : 'local',
@@ -926,6 +970,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     toggleLadderSundayReview,
     deleteMasteryLadder,
     addBook,
+    updateBook,
     updateBookProgress,
     deleteBook,
     updateSyllabusTopic,
@@ -936,6 +981,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     removeTryoutDay,
     exportBackupJson,
     importBackupJson,
+    resetAllLocalData,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

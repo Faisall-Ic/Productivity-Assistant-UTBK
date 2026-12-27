@@ -3,7 +3,7 @@ import { metric } from '@vercel/functions';
 const GEMINI_MODEL = 'gemini-2.5-flash';
 
 interface AiPayload {
-  action: 'analyze_and_start' | 'next_question' | 'follow_up';
+  action: 'ping' | 'analyze_and_start' | 'next_question' | 'follow_up';
   imageBase64?: string;
   imageMimeType?: string;
   questionText?: string;
@@ -217,6 +217,24 @@ ATURAN KETAT:
   };
 }
 
+function safeParseAiJson(raw: string): unknown {
+  const cleaned = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1));
+    }
+    throw new Error('Format respons AI kurang rapi. Silakan klik coba lagi ya.');
+  }
+}
+
 export async function POST(request: Request): Promise<Response> {
   const startedAt = performance.now();
   let actionTag = 'unknown';
@@ -239,6 +257,12 @@ export async function POST(request: Request): Promise<Response> {
 
     const payload = (await request.json()) as AiPayload;
     actionTag = payload.action || 'unknown';
+
+    if (actionTag === 'ping') {
+      metric('ai_ladder.requests', 1, { outcome: 'success', action: actionTag });
+      return Response.json({ ok: true, model: GEMINI_MODEL, source: 'vercel_env' });
+    }
+
     if (!['analyze_and_start', 'next_question', 'follow_up'].includes(actionTag)) {
       metric('ai_ladder.requests', 1, { outcome: 'bad_request', action: actionTag });
       return Response.json({ error: 'Action tidak dikenal.' }, { status: 400 });
@@ -278,7 +302,7 @@ export async function POST(request: Request): Promise<Response> {
       return Response.json({ answerMarkdown: rawText });
     }
 
-    const parsed = JSON.parse(rawText);
+    const parsed = safeParseAiJson(rawText);
     metric('ai_ladder.requests', 1, { outcome: 'success', action: actionTag });
     return Response.json(parsed);
   } catch (err) {

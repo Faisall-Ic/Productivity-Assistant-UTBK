@@ -149,15 +149,21 @@ export interface MasteryLadder {
   masteredAt?: string;
 }
 
+export type BookUnitType = 'soal' | 'halaman' | 'bab';
+
 export interface BookModule {
   id: string;
   title: string;
   subtes: SubtesCode | 'ALL';
-  unitType: 'soal' | 'bab';
+  unitType: BookUnitType;
   totalUnits: number;
   completedUnits: number;
   targetDate: string; // YYYY-MM-DD
   status: 'active' | 'completed';
+  resourceUrl?: string; // Google Drive / Notion / ALTO / online PDF URL
+  fileName?: string;    // Uploaded local PDF/document file name
+  fileSizeKb?: number;  // Uploaded local file size in KB
+  hasLocalFile?: boolean; // True when actual PDF blob is stored locally in IndexedDB
   createdAt: string;
   updatedAt: string;
 }

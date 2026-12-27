@@ -301,8 +301,8 @@ export const TasksView: React.FC = () => {
               required
             />
           </div>
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="min-w-0">
               <label htmlFor="tk-cat" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
                 Kategori
               </label>
@@ -318,7 +318,7 @@ export const TasksView: React.FC = () => {
                 <option value="Personal">Personal</option>
               </select>
             </div>
-            <div>
+            <div className="min-w-0">
               <label htmlFor="tk-prio" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
                 Prioritas
               </label>
