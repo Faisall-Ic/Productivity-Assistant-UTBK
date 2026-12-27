@@ -1,0 +1,762 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — Faisal's Productivity Assistant (UTBK 2027)
+// ===============================================================
+//
+// Strict single-user personal productivity app. All data is nested under
+// users/{userId} and locked exclusively to the verified owner account
+// (faisalworkwithai@gmail.com) via Google Sign-In.
+//
+// 1. Document: users/{userId}
+//    Document ID: Firebase Auth UID of the owner
+//    Fields:
+//      - displayName: string (required, 1..100 chars)
+//      - email: string (required, immutable, must equal verified owner email)
+//      - targetPtn: string | null (optional, 0..120 chars)
+//      - targetScore: number | null (optional, 0..1000)
+//      - targetFinishDate: string (required, YYYY-MM-DD, e.g. "2027-02-28")
+//      - utbkDate: string (required, YYYY-MM-DD, e.g. "2027-04-21")
+//      - sleepCutoff: string (required, HH:MM 24h, e.g. "00:30")
+//      - rewardMinutesPerSoal: number (required, 0..60)
+//      - milestoneSoal: int | null (optional, 1..500)
+//      - milestoneBonusMinutes: number | null (optional, 0..300)
+//      - ladderBonusMinutes: number | null (optional, 0..180)
+//      - workoutBonusMinutes: number | null (optional, 0..180)
+//      - readingBonusMinutes: number | null (optional, 0..180)
+//      - dayModeDefaults: map | null (optional: { pkl_bimbel, pkl_regular, full_free, tryout_day, sunday_eval, low_energy } ints 0..500)
+//      - syllabusSeeded: bool | null (optional)
+//      - updatedAt: timestamp | ISO-8601 string | null (optional)
+//
+// 2. Collection: users/{userId}/dailyLogs/{logicalDate}
+//    Document ID: YYYY-MM-DD (04:00 WIB logical day boundary)
+//    Fields:
+//      - logicalDate: string (required, immutable, YYYY-MM-DD matching doc ID)
+//      - dayMode: string (required, enum: 'pkl_bimbel' | 'pkl_regular' | 'full_free' | 'tryout_day' | 'sunday_eval' | 'low_energy')
+//      - targetSoal: int (required, 0..500)
+//      - completedSoal: int (required, 0..1000)
+//      - earnedRewardMinutes: number (required, 0..10000)
+//      - usedRewardMinutes: number (required, 0..10000)
+//      - milestoneAwarded: bool | null (optional)
+//      - activeTimer: map | null (optional: { running: bool, startedAt?: timestamp|ISO|int|null, baseUsedSeconds?: number, remainingSecondsAtStart?: number })
+//      - allClearUnlocked: bool | null (optional)
+//      - workout: map | null (optional: { done: bool, type?: string, durationMinutes?: number, completedAt?: timestamp|ISO })
+//      - reading: map | null (optional: { done: bool, pages?: int, targetPages?: int, bookTitle?: string, note?: string, completedAt?: timestamp|ISO })
+//      - tryoutChecklist: map | null (optional: { simulationDone?: bool, scoreLogged?: bool, mistakesCaptured?: bool })
+//      - evalChecklist: map | null (optional: { mistakesReviewed?: bool, weakRedrilled?: bool, nextWeekPlanned?: bool })
+//      - updatedAt: timestamp | ISO-8601 string | null (optional)
+//
+// 3. Collection: users/{userId}/drillSessions/{sessionId}
+//    Document ID: auto-generated ID
+//    Fields:
+//      - logicalDate: string (required, YYYY-MM-DD)
+//      - subtes: string (required, 1..60 chars)
+//      - topicId: string | null (optional, 0..120 chars)
+//      - topicName: string | null (optional, 0..200 chars)
+//      - bookId: string | null (optional, 0..120 chars)
+//      - source: string | null (optional, 0..150 chars)
+//      - totalSoal: int (required, 1..500)
+//      - correctSoal: int (required, 0..totalSoal)
+//      - durationMinutes: number | null (optional, 0..720)
+//      - fromAiLadder: bool | null (optional)
+//      - notes: string | null (optional, 0..2000 chars)
+//      - createdAt: timestamp | ISO-8601 string (required, immutable)
+//
+// 4. Collection: users/{userId}/masteryLadders/{ladderId}
+//    Document ID: auto-generated ID
+//    Fields:
+//      - subtes: string (required, 1..60 chars)
+//      - topicName: string (required, 1..200 chars)
+//      - sourceSummary: string | null (optional, 0..500 chars)
+//      - originalQuestionMd: string (required, 1..10000 chars)
+//      - coreConceptMd: string | null (optional, 0..4000 chars)
+//      - currentLevel: int (required, 1..4)
+//      - status: string (required, enum: 'active' | 'mastered' | 'needs_review' | 'archived')
+//      - currentQuestion: map | null (optional, <= 15 keys, active AI question while active, null when mastered)
+//      - attempts: list<map> | null (optional, <= 40 items, each map <= 20 keys)
+//      - needsSundayReview: bool | null (optional)
+//      - createdAt: timestamp | ISO-8601 string (required, immutable)
+//      - updatedAt: timestamp | ISO-8601 string | null (optional)
+//      - masteredAt: timestamp | ISO-8601 string | null (optional)
+//
+// 5. Collection: users/{userId}/books/{bookId}
+//    Document ID: auto-generated ID
+//    Fields:
+//      - title: string (required, 1..200 chars)
+//      - subtes: string (required, 1..60 chars)
+//      - unitType: string (required, enum: 'soal' | 'bab' | 'halaman' | 'paket')
+//      - totalUnits: int (required, 1..50000)
+//      - completedUnits: int (required, 0..50000)
+//      - targetDate: string | null (optional, '' or YYYY-MM-DD)
+//      - status: string (required, enum: 'active' | 'completed' | 'paused' | 'archived')
+//      - createdAt: timestamp | ISO-8601 string (required, immutable)
+//      - updatedAt: timestamp | ISO-8601 string | null (optional)
+//
+// 6. Collection: users/{userId}/syllabus/{topicId}
+//    Document ID: syllabus topic slug / auto-generated ID
+//    Fields:
+//      - subtes: string (required, 1..60 chars)
+//      - chapterName: string (required, 1..200 chars)
+//      - priority: string (1..20 chars) | int (0..5) (required)
+//      - masteryStatus: string (required, 1..30 chars)
+//      - videoUrl: string | null (optional, '' or http(s) URL <= 500 chars)
+//      - aiNotes: string | null (optional, 0..10000 chars)
+//      - order: int | null (optional, 0..1000)
+//      - updatedAt: timestamp | ISO-8601 string | null (optional)
+//
+// 7. Collection: users/{userId}/tasks/{taskId}
+//    Document ID: auto-generated ID
+//    Fields:
+//      - title: string (required, 1..200 chars)
+//      - category: string (required, 1..40 chars)
+//      - priority: string (required, enum: 'P0' | 'P1' | 'P2' | 'p0' | 'p1' | 'p2' | 'high' | 'medium' | 'low')
+//      - dueDate: string | null (optional, '' or YYYY-MM-DD or ISO-8601 datetime)
+//      - done: bool (required)
+//      - notes: string | null (optional, 0..3000 chars)
+//      - createdAt: timestamp | ISO-8601 string (required, immutable)
+//      - updatedAt: timestamp | ISO-8601 string | null (optional)
+//
+// 8. Collection: users/{userId}/tryoutDays/{dateStr}
+//    Document ID: YYYY-MM-DD
+//    Fields:
+//      - date: string (required, immutable, YYYY-MM-DD matching doc ID)
+//      - label: string (required, 1..150 chars)
+//      - evaluated: bool (required)
+//      - notes: string | null (optional, 0..3000 chars)
+//      - createdAt: timestamp | ISO-8601 string (required, immutable)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Authentication & Ownership Helpers
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAllowedUser() {
+      return isAuthenticated() &&
+             'email_verified' in request.auth.token &&
+             request.auth.token.email_verified == true &&
+             'email' in request.auth.token &&
+             request.auth.token.email == 'faisalworkwithai@gmail.com';
+    }
+
+    function isOwner(userId) {
+      return isAllowedUser() && request.auth.uid == userId;
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+             request.resource.data.uid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+             request.resource.data.uid == resource.data.uid;
+    }
+
+    // ===============================================================
+    // Generic Schema & Primitive Validation Helpers
+    // ===============================================================
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             isValidString(data[field], minLen, maxLen);
+    }
+
+    function isValidIntRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    function isValidOptionalInt(data, field, minVal, maxVal) {
+      return !(field in data) ||
+             data[field] == null ||
+             isValidIntRange(data[field], minVal, maxVal);
+    }
+
+    function isValidNumberRange(val, minVal, maxVal) {
+      return val is number && val >= minVal && val <= maxVal;
+    }
+
+    function isValidOptionalNumber(data, field, minVal, maxVal) {
+      return !(field in data) ||
+             data[field] == null ||
+             isValidNumberRange(data[field], minVal, maxVal);
+    }
+
+    function isValidOptionalBool(data, field) {
+      return !(field in data) ||
+             data[field] == null ||
+             data[field] is bool;
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+             email.size() <= 254 &&
+             email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+             url.size() >= 8 &&
+             url.size() <= 500 &&
+             url.matches("^https?://[^\\s]+$");
+    }
+
+    function isValidOptionalUrl(data, field) {
+      return !(field in data) ||
+             data[field] == null ||
+             data[field] == '' ||
+             isValidUrl(data[field]);
+    }
+
+    // YYYY-MM-DD (validates format and month/day ranges)
+    function isValidDateOnly(dateStr) {
+      return dateStr is string &&
+             dateStr.size() == 10 &&
+             dateStr.matches("^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$");
+    }
+
+    function isValidOptionalDateOnly(data, field) {
+      return !(field in data) ||
+             data[field] == null ||
+             data[field] == '' ||
+             isValidDateOnly(data[field]);
+    }
+
+    // HH:MM 24-hour clock
+    function isValidTimeHHMM(timeStr) {
+      return timeStr is string &&
+             timeStr.size() == 5 &&
+             timeStr.matches("^([01]\\d|2[0-3]):[0-5]\\d$");
+    }
+
+    // ISO-8601 datetime string (e.g. 2026-12-27T06:30:00.000Z or +07:00)
+    function isValidIsoDateTime(dateStr) {
+      return dateStr is string &&
+             dateStr.size() >= 19 &&
+             dateStr.size() <= 40 &&
+             dateStr.matches("^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(\\.\\d{1,9})?(Z|[+-]([01]\\d|2[0-3]):[0-5]\\d)?$");
+    }
+
+    // Accepts either Firestore Timestamp (including serverTimestamp()) or ISO-8601 string
+    function isValidDateTimeValue(val) {
+      return val is timestamp || isValidIsoDateTime(val);
+    }
+
+    function isValidOptionalDateTime(data, field) {
+      return !(field in data) ||
+             data[field] == null ||
+             isValidDateTimeValue(data[field]);
+    }
+
+    function isValidMap(mapData, allowedKeys) {
+      return mapData is map && mapData.keys().hasOnly(allowedKeys);
+    }
+
+    function isValidList(listVal, maxSize) {
+      return listVal is list && listVal.size() <= maxSize;
+    }
+
+    // ===============================================================
+    // Nested Object Validators
+    // ===============================================================
+
+    function isValidActiveTimer(timer) {
+      return timer == null || (
+        isValidMap(timer, ['running', 'startedAt', 'baseUsedSeconds', 'remainingSecondsAtStart']) &&
+        'running' in timer &&
+        timer.running is bool &&
+        (!('startedAt' in timer) ||
+          timer.startedAt == null ||
+          isValidDateTimeValue(timer.startedAt) ||
+          isValidIntRange(timer.startedAt, 0, 4102444800000)) &&
+        isValidOptionalNumber(timer, 'baseUsedSeconds', 0, 604800) &&
+        isValidOptionalNumber(timer, 'remainingSecondsAtStart', 0, 604800)
+      );
+    }
+
+    function isValidWorkout(workout) {
+      return workout == null || (
+        isValidMap(workout, ['done', 'type', 'durationMinutes', 'completedAt']) &&
+        'done' in workout &&
+        workout.done is bool &&
+        isValidOptionalString(workout, 'type', 0, 100) &&
+        isValidOptionalNumber(workout, 'durationMinutes', 0, 300) &&
+        isValidOptionalDateTime(workout, 'completedAt')
+      );
+    }
+
+    function isValidReading(reading) {
+      return reading == null || (
+        isValidMap(reading, ['done', 'pages', 'targetPages', 'bookTitle', 'note', 'completedAt']) &&
+        'done' in reading &&
+        reading.done is bool &&
+        isValidOptionalInt(reading, 'pages', 0, 2000) &&
+        isValidOptionalInt(reading, 'targetPages', 0, 500) &&
+        isValidOptionalString(reading, 'bookTitle', 0, 200) &&
+        isValidOptionalString(reading, 'note', 0, 1000) &&
+        isValidOptionalDateTime(reading, 'completedAt')
+      );
+    }
+
+    function isValidDayModeDefaults(defaults) {
+      return defaults == null || (
+        isValidMap(defaults, [
+          'pkl_bimbel',
+          'pkl_regular',
+          'full_free',
+          'tryout_day',
+          'sunday_eval',
+          'low_energy'
+        ]) &&
+        isValidOptionalInt(defaults, 'pkl_bimbel', 0, 500) &&
+        isValidOptionalInt(defaults, 'pkl_regular', 0, 500) &&
+        isValidOptionalInt(defaults, 'full_free', 0, 500) &&
+        isValidOptionalInt(defaults, 'tryout_day', 0, 500) &&
+        isValidOptionalInt(defaults, 'sunday_eval', 0, 500) &&
+        isValidOptionalInt(defaults, 'low_energy', 0, 500)
+      );
+    }
+
+    function isValidTryoutChecklist(checklist) {
+      return checklist == null || (
+        isValidMap(checklist, ['simulationDone', 'scoreLogged', 'mistakesCaptured']) &&
+        isValidOptionalBool(checklist, 'simulationDone') &&
+        isValidOptionalBool(checklist, 'scoreLogged') &&
+        isValidOptionalBool(checklist, 'mistakesCaptured')
+      );
+    }
+
+    function isValidEvalChecklist(checklist) {
+      return checklist == null || (
+        isValidMap(checklist, ['mistakesReviewed', 'weakRedrilled', 'nextWeekPlanned']) &&
+        isValidOptionalBool(checklist, 'mistakesReviewed') &&
+        isValidOptionalBool(checklist, 'weakRedrilled') &&
+        isValidOptionalBool(checklist, 'nextWeekPlanned')
+      );
+    }
+
+    function isValidCurrentQuestion(q) {
+      return q == null || (
+        q is map &&
+        q.size() <= 15 &&
+        isValidOptionalInt(q, 'level', 1, 4) &&
+        isValidOptionalString(q, 'levelLabel', 0, 100) &&
+        isValidOptionalBool(q, 'isRemedial') &&
+        isValidOptionalString(q, 'questionMarkdown', 0, 10000) &&
+        (!('options' in q) || q.options == null || isValidList(q.options, 10)) &&
+        (!('correctOption' in q) || q.correctOption == null || q.correctOption in ['A', 'B', 'C', 'D', 'E']) &&
+        isValidOptionalString(q, 'hint', 0, 4000) &&
+        isValidOptionalString(q, 'explanationMarkdown', 0, 10000) &&
+        isValidOptionalString(q, 'conceptTag', 0, 200)
+      );
+    }
+
+    function isValidAttemptsList(attempts) {
+      return isValidList(attempts, 40) &&
+             (attempts.size() == 0 ||
+              (attempts[0] is map &&
+               attempts[0].size() <= 20 &&
+               attempts[attempts.size() - 1] is map &&
+               attempts[attempts.size() - 1].size() <= 20));
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidUserProfile(data) {
+      return hasOnlyAllowedFields([
+               'displayName',
+               'email',
+               'targetPtn',
+               'targetScore',
+               'targetFinishDate',
+               'utbkDate',
+               'sleepCutoff',
+               'rewardMinutesPerSoal',
+               'milestoneSoal',
+               'milestoneBonusMinutes',
+               'ladderBonusMinutes',
+               'workoutBonusMinutes',
+               'readingBonusMinutes',
+               'dayModeDefaults',
+               'syllabusSeeded',
+               'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'displayName',
+               'email',
+               'targetFinishDate',
+               'utbkDate',
+               'sleepCutoff',
+               'rewardMinutesPerSoal'
+             ]) &&
+             isValidString(data.displayName, 1, 100) &&
+             isValidEmail(data.email) &&
+             data.email == request.auth.token.email &&
+             isValidOptionalString(data, 'targetPtn', 0, 120) &&
+             isValidOptionalNumber(data, 'targetScore', 0, 1000) &&
+             isValidDateOnly(data.targetFinishDate) &&
+             isValidDateOnly(data.utbkDate) &&
+             isValidTimeHHMM(data.sleepCutoff) &&
+             isValidNumberRange(data.rewardMinutesPerSoal, 0, 60) &&
+             isValidOptionalInt(data, 'milestoneSoal', 1, 500) &&
+             isValidOptionalNumber(data, 'milestoneBonusMinutes', 0, 300) &&
+             isValidOptionalNumber(data, 'ladderBonusMinutes', 0, 180) &&
+             isValidOptionalNumber(data, 'workoutBonusMinutes', 0, 180) &&
+             isValidOptionalNumber(data, 'readingBonusMinutes', 0, 180) &&
+             (!('dayModeDefaults' in data) || isValidDayModeDefaults(data.dayModeDefaults)) &&
+             isValidOptionalBool(data, 'syllabusSeeded') &&
+             isValidOptionalDateTime(data, 'updatedAt');
+    }
+
+    function isValidDailyLog(data, logicalDate) {
+      return isValidDateOnly(logicalDate) &&
+             hasOnlyAllowedFields([
+               'logicalDate',
+               'dayMode',
+               'targetSoal',
+               'completedSoal',
+               'earnedRewardMinutes',
+               'usedRewardMinutes',
+               'milestoneAwarded',
+               'activeTimer',
+               'allClearUnlocked',
+               'workout',
+               'reading',
+               'tryoutChecklist',
+               'evalChecklist',
+               'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'logicalDate',
+               'dayMode',
+               'targetSoal',
+               'completedSoal',
+               'earnedRewardMinutes',
+               'usedRewardMinutes'
+             ]) &&
+             data.logicalDate == logicalDate &&
+             data.dayMode in ['pkl_bimbel', 'pkl_regular', 'full_free', 'tryout_day', 'sunday_eval', 'low_energy'] &&
+             isValidIntRange(data.targetSoal, 0, 500) &&
+             isValidIntRange(data.completedSoal, 0, 1000) &&
+             isValidNumberRange(data.earnedRewardMinutes, 0, 10000) &&
+             isValidNumberRange(data.usedRewardMinutes, 0, 10000) &&
+             isValidOptionalBool(data, 'milestoneAwarded') &&
+             (!('activeTimer' in data) || isValidActiveTimer(data.activeTimer)) &&
+             isValidOptionalBool(data, 'allClearUnlocked') &&
+             (!('workout' in data) || isValidWorkout(data.workout)) &&
+             (!('reading' in data) || isValidReading(data.reading)) &&
+             (!('tryoutChecklist' in data) || isValidTryoutChecklist(data.tryoutChecklist)) &&
+             (!('evalChecklist' in data) || isValidEvalChecklist(data.evalChecklist)) &&
+             isValidOptionalDateTime(data, 'updatedAt');
+    }
+
+    function isValidDrillSession(data) {
+      return hasOnlyAllowedFields([
+               'logicalDate',
+               'subtes',
+               'topicId',
+               'topicName',
+               'bookId',
+               'source',
+               'totalSoal',
+               'correctSoal',
+               'durationMinutes',
+               'fromAiLadder',
+               'notes',
+               'createdAt'
+             ]) &&
+             hasRequiredFields([
+               'logicalDate',
+               'subtes',
+               'totalSoal',
+               'correctSoal',
+               'createdAt'
+             ]) &&
+             isValidDateOnly(data.logicalDate) &&
+             isValidString(data.subtes, 1, 60) &&
+             isValidOptionalString(data, 'topicId', 0, 120) &&
+             isValidOptionalString(data, 'topicName', 0, 200) &&
+             isValidOptionalString(data, 'bookId', 0, 120) &&
+             isValidOptionalString(data, 'source', 0, 150) &&
+             isValidIntRange(data.totalSoal, 1, 500) &&
+             isValidIntRange(data.correctSoal, 0, data.totalSoal) &&
+             isValidOptionalNumber(data, 'durationMinutes', 0, 720) &&
+             isValidOptionalBool(data, 'fromAiLadder') &&
+             isValidOptionalString(data, 'notes', 0, 2000) &&
+             isValidDateTimeValue(data.createdAt);
+    }
+
+    function isValidMasteryLadder(data) {
+      return hasOnlyAllowedFields([
+               'subtes',
+               'topicName',
+               'sourceSummary',
+               'originalQuestionMd',
+               'coreConceptMd',
+               'currentLevel',
+               'status',
+               'currentQuestion',
+               'attempts',
+               'needsSundayReview',
+               'createdAt',
+               'updatedAt',
+               'masteredAt'
+             ]) &&
+             hasRequiredFields([
+               'subtes',
+               'topicName',
+               'originalQuestionMd',
+               'currentLevel',
+               'status',
+               'createdAt'
+             ]) &&
+             isValidString(data.subtes, 1, 60) &&
+             isValidString(data.topicName, 1, 200) &&
+             isValidOptionalString(data, 'sourceSummary', 0, 500) &&
+             isValidString(data.originalQuestionMd, 1, 10000) &&
+             isValidOptionalString(data, 'coreConceptMd', 0, 4000) &&
+             isValidIntRange(data.currentLevel, 1, 4) &&
+             data.status in ['active', 'mastered', 'needs_review', 'archived'] &&
+             (!('currentQuestion' in data) || isValidCurrentQuestion(data.currentQuestion)) &&
+             (!('attempts' in data) ||
+               data.attempts == null ||
+               isValidAttemptsList(data.attempts)) &&
+             isValidOptionalBool(data, 'needsSundayReview') &&
+             isValidDateTimeValue(data.createdAt) &&
+             isValidOptionalDateTime(data, 'updatedAt') &&
+             isValidOptionalDateTime(data, 'masteredAt');
+    }
+
+    function isValidBook(data) {
+      return hasOnlyAllowedFields([
+               'title',
+               'subtes',
+               'unitType',
+               'totalUnits',
+               'completedUnits',
+               'targetDate',
+               'status',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'title',
+               'subtes',
+               'unitType',
+               'totalUnits',
+               'completedUnits',
+               'status',
+               'createdAt'
+             ]) &&
+             isValidString(data.title, 1, 200) &&
+             isValidString(data.subtes, 1, 60) &&
+             data.unitType in ['soal', 'bab', 'halaman', 'paket'] &&
+             isValidIntRange(data.totalUnits, 1, 50000) &&
+             isValidIntRange(data.completedUnits, 0, 50000) &&
+             isValidOptionalDateOnly(data, 'targetDate') &&
+             data.status in ['active', 'completed', 'paused', 'archived'] &&
+             isValidDateTimeValue(data.createdAt) &&
+             isValidOptionalDateTime(data, 'updatedAt');
+    }
+
+    function isValidSyllabusTopic(data) {
+      return hasOnlyAllowedFields([
+               'subtes',
+               'chapterName',
+               'priority',
+               'masteryStatus',
+               'videoUrl',
+               'aiNotes',
+               'order',
+               'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'subtes',
+               'chapterName',
+               'priority',
+               'masteryStatus'
+             ]) &&
+             isValidString(data.subtes, 1, 60) &&
+             isValidString(data.chapterName, 1, 200) &&
+             (isValidString(data.priority, 1, 20) || isValidIntRange(data.priority, 0, 5)) &&
+             isValidString(data.masteryStatus, 1, 30) &&
+             isValidOptionalUrl(data, 'videoUrl') &&
+             isValidOptionalString(data, 'aiNotes', 0, 10000) &&
+             isValidOptionalInt(data, 'order', 0, 1000) &&
+             isValidOptionalDateTime(data, 'updatedAt');
+    }
+
+    function isValidTask(data) {
+      return hasOnlyAllowedFields([
+               'title',
+               'category',
+               'priority',
+               'dueDate',
+               'done',
+               'notes',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'title',
+               'category',
+               'priority',
+               'done',
+               'createdAt'
+             ]) &&
+             isValidString(data.title, 1, 200) &&
+             isValidString(data.category, 1, 40) &&
+             data.priority in ['P0', 'P1', 'P2', 'p0', 'p1', 'p2', 'high', 'medium', 'low'] &&
+             (!('dueDate' in data) ||
+               data.dueDate == null ||
+               data.dueDate == '' ||
+               isValidDateOnly(data.dueDate) ||
+               isValidIsoDateTime(data.dueDate)) &&
+             data.done is bool &&
+             isValidOptionalString(data, 'notes', 0, 3000) &&
+             isValidDateTimeValue(data.createdAt) &&
+             isValidOptionalDateTime(data, 'updatedAt');
+    }
+
+    function isValidTryoutDay(data, dateStr) {
+      return isValidDateOnly(dateStr) &&
+             hasOnlyAllowedFields([
+               'date',
+               'label',
+               'evaluated',
+               'notes',
+               'createdAt'
+             ]) &&
+             hasRequiredFields([
+               'date',
+               'label',
+               'evaluated',
+               'createdAt'
+             ]) &&
+             data.date == dateStr &&
+             isValidString(data.label, 1, 150) &&
+             data.evaluated is bool &&
+             isValidOptionalString(data, 'notes', 0, 3000) &&
+             isValidDateTimeValue(data.createdAt);
+    }
+
+    // ===============================================================
+    // Default Deny Everything
+    // ===============================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // User Root & Subcollection Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       uidUnchanged() &&
+                       isValidUserProfile(request.resource.data);
+      allow update: if isOwner(userId) &&
+                       uidNotModified() &&
+                       areImmutableFieldsUnchanged(['email']) &&
+                       isValidUserProfile(request.resource.data);
+      allow delete: if false;
+
+      match /dailyLogs/{logicalDate} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidDailyLog(request.resource.data, logicalDate);
+        allow update: if isOwner(userId) &&
+                         areImmutableFieldsUnchanged(['logicalDate']) &&
+                         isValidDailyLog(request.resource.data, logicalDate);
+        allow delete: if isOwner(userId);
+      }
+
+      match /drillSessions/{sessionId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidDrillSession(request.resource.data);
+        allow update: if isOwner(userId) &&
+                         areImmutableFieldsUnchanged(['createdAt']) &&
+                         isValidDrillSession(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      match /masteryLadders/{ladderId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidMasteryLadder(request.resource.data);
+        allow update: if isOwner(userId) &&
+                         areImmutableFieldsUnchanged(['createdAt']) &&
+                         isValidMasteryLadder(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      match /books/{bookId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidBook(request.resource.data);
+        allow update: if isOwner(userId) &&
+                         areImmutableFieldsUnchanged(['createdAt']) &&
+                         isValidBook(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      match /syllabus/{topicId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidSyllabusTopic(request.resource.data);
+        allow update: if isOwner(userId) &&
+                         isValidSyllabusTopic(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      match /tasks/{taskId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidTask(request.resource.data);
+        allow update: if isOwner(userId) &&
+                         areImmutableFieldsUnchanged(['createdAt']) &&
+                         isValidTask(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      match /tryoutDays/{dateStr} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidTryoutDay(request.resource.data, dateStr);
+        allow update: if isOwner(userId) &&
+                         areImmutableFieldsUnchanged(['date', 'createdAt']) &&
+                         isValidTryoutDay(request.resource.data, dateStr);
+        allow delete: if isOwner(userId);
+      }
+    }
+  }
+}
