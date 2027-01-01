@@ -6,7 +6,6 @@
  * - Adaptive Accountability Nudge writer with deterministic No-AI fallback
  */
 import crypto from 'node:crypto';
-import webpush from 'web-push';
 
 export const GEMINI_MODEL = 'gemini-2.5-flash';
 export const APP_PUBLIC_URL =
@@ -359,6 +358,14 @@ export async function sendWebPushNotification(
   if (!pub || !priv) {
     return { ok: false, error: 'VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY belum disetel di Vercel.' };
   }
+  const wpMod = await import('web-push');
+  const webpush = (wpMod.default ?? wpMod) as {
+    setVapidDetails: (subject: string, publicKey: string, privateKey: string) => void;
+    sendNotification: (
+      subscription: { endpoint: string; keys: { p256dh: string; auth: string } },
+      payload?: string
+    ) => Promise<unknown>;
+  };
   webpush.setVapidDetails(subject, pub, priv);
   try {
     await webpush.sendNotification(
