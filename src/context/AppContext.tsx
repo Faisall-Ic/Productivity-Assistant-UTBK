@@ -1,8 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -271,12 +273,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [bundle, isCloud]);
 
-  // Firebase Auth listener locked strictly to faisalworkwithai@gmail.com
+  // Firebase Auth listener + Redirect Result handler locked strictly to faisalworkwithai@gmail.com
   useEffect(() => {
     if (!isFirebaseConfigured || !auth) {
       setAuthLoading(false);
       return;
     }
+
+    // Capture Google OAuth + Drive 5 TB token when returning from signInWithRedirect
+    void getRedirectResult(auth)
+      .then((result) => {
+        if (result) {
+          const cred = GoogleAuthProvider.credentialFromResult(result);
+          if (cred?.accessToken) {
+            saveDriveAccessToken(cred.accessToken);
+            setDriveAccessToken(cred.accessToken);
+          }
+        }
+      })
+      .catch((err) => {
+        setAuthError(err instanceof Error ? err.message : 'Gagal menyelesaikan login Google.');
+      });
+
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (fbUser && fbUser.email && fbUser.email.toLowerCase() !== ALLOWED_EMAIL) {
         setAuthError(
@@ -458,6 +476,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const signInGoogle = useCallback(async (): Promise<string | null> => {
     if (!auth) return null;
     setAuthError(null);
+
+    // If popup API is blocked/overridden (e.g. extension, in-app browser, or iOS standalone PWA), use redirect directly
+    const canPopup = typeof window !== 'undefined' && typeof window.open === 'function';
+    if (!canPopup) {
+      await signInWithRedirect(auth, googleProvider);
+      return null;
+    }
+
     try {
       const result = await signInWithPopup(auth, googleProvider);
       const cred = GoogleAuthProvider.credentialFromResult(result);
@@ -468,7 +494,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return null;
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Gagal masuk dengan Google.');
+      const msg = err instanceof Error ? err.message : '';
+      const code = (err as { code?: string })?.code || '';
+      const shouldFallbackRedirect =
+        msg.includes('window.open') ||
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        code === 'auth/cancelled-popup-request';
+
+      if (shouldFallbackRedirect) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return null;
+        } catch (redirErr) {
+          setAuthError(redirErr instanceof Error ? redirErr.message : 'Gagal login redirect Google.');
+          return null;
+        }
+      }
+      setAuthError(msg || 'Gagal masuk dengan Google.');
       return null;
     }
   }, []);
