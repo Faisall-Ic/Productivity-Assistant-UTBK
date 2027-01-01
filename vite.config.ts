@@ -9,11 +9,11 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icon.svg'],
+      includeAssets: ['icon.svg', 'sw-push.js'],
       manifest: {
         name: "Faisal's Productivity Assistant",
         short_name: 'Faisal UTBK',
-        description: 'Adaptive UTBK 2027 study partner with AI 4-Level Mastery Ladder & Reward Wallet',
+        description: 'AI UTBK-SNBT 2027 Drill Arena, 7-Subtes E-Modul Bank & Accountability Partner',
         theme_color: '#f4f7fc',
         background_color: '#f4f7fc',
         display: 'standalone',
@@ -29,6 +29,7 @@ export default defineConfig({
         ],
       },
       workbox: {
+        importScripts: ['/sw-push.js'],
         globPatterns: ['**/*.{js,css,html,svg,woff2}'],
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//],

@@ -1,128 +1,159 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import {
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   collection,
   deleteDoc,
   doc,
   onSnapshot,
   setDoc,
-  writeBatch,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, isFirebaseConfigured } from '../lib/firebase';
-import { buildInitialSyllabus } from '../data/syllabusSeed';
-import { getDefaultDayMode, getLogicalDate } from '../lib/logicalDate';
 import {
-  computeRemainingRewardSeconds,
-  createDefaultProfile,
-  createEmptyDailyLog,
-} from '../lib/pacer';
+  detectAutoDayType,
+  getLogicalDate,
+  getWeekId,
+} from '../lib/logicalDate';
+import {
+  clearDriveAccessToken,
+  deleteFileFromDrive,
+  getDriveAccessToken,
+  saveDriveAccessToken,
+} from '../lib/googleDrive';
 import { clearAllModuleFiles, deleteModuleFile } from '../lib/pdfStore';
 import type {
-  BookModule,
-  DailyLog,
-  DayMode,
-  DrillSession,
-  MasteryLadder,
+  AutoDayType,
+  BankResource,
+  DailyProgress,
+  MistakeItem,
+  MistakeSource,
+  QuizQuestion,
+  QuizSession,
   SubtesCode,
-  SyllabusTopic,
-  TaskCategory,
-  TaskItem,
-  TaskPriority,
   TryoutDay,
   UserProfile,
+  WebPushSubRecord,
+  WeeklyPlan,
 } from '../types/models';
 
-const LOCAL_STORE_KEY = 'fpa_local_state_v1';
-const DUMMY_CLEANUP_FLAG = 'fpa_dummy_cleaned_v1';
+const LOCAL_STORE_V2_KEY = 'fpa_v2_state';
 const ALLOWED_EMAIL = 'faisalworkwithai@gmail.com';
-const LEGACY_DUMMY_BOOK_IDS = new Set(['book_alto_paket', 'book_pm_pk']);
-const LEGACY_DUMMY_TASK_IDS = new Set(['task_starter_1', 'task_starter_2', 'task_starter_3']);
 
 function cleanForFirestore<T extends object>(obj: T, stripId = true): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
     if (stripId && k === 'id') continue;
+    if (k === 'lastExecutionId') continue;
     if (v === undefined) continue;
     out[k] = v;
   }
   return out;
 }
 
-interface LocalBundle {
+export function createDefaultProfile(
+  email = ALLOWED_EMAIL,
+  displayName = 'Faisal'
+): UserProfile {
+  return {
+    displayName,
+    email,
+    targetPtn: 'PTN Impian 2027',
+    targetScore: 700,
+    targetFinishDate: '2027-02-28',
+    utbkDate: '2027-04-21',
+    defaultDailyTarget: 50,
+    cooldownMinutes: 120,
+    activeHourStart: 6,
+    activeHourEnd: 23,
+    parentWhyAnchor: {
+      headline: 'Bikin orang tua tersenyum bangga pas pengumuman SNBT 2027.',
+      reasons: [
+        'Orang tua sudah kerja keras & berdoa buat masa depanku — jangan cuma nangis nonton reels tanpa aksi.',
+        'Setiap 10 soal hari ini adalah langkah nyata keluar dari rasa kosong dan penyesalan.',
+        'April 2027 sebentar lagi: lebih baik capek sekarang daripada nyesel pas buka pengumuman.',
+      ],
+      tone: 'balanced',
+    },
+    telegramChatId: '',
+    webPushSubscriptions: [],
+    lastActiveAt: '',
+    lastNudgeAt: '',
+    recentNudgeSnippets: [],
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function createEmptyDailyProgress(
+  logicalDate: string,
+  targetSoal: number
+): DailyProgress {
+  return {
+    logicalDate,
+    weekId: getWeekId(logicalDate),
+    targetSoal,
+    completedSoal: 0,
+    correctSoal: 0,
+    overdriveSoal: 0,
+    cooldownEndsAt: null,
+    cooldownBypassed: false,
+    subtesStats: {},
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+interface LocalBundleV2 {
   profile: UserProfile;
-  dailyLogs: Record<string, DailyLog>;
-  drillSessions: DrillSession[];
-  masteryLadders: MasteryLadder[];
-  books: BookModule[];
-  syllabus: SyllabusTopic[];
-  tasks: TaskItem[];
+  dailyProgress: Record<string, DailyProgress>;
+  quizSessions: QuizSession[];
+  mistakes: MistakeItem[];
+  weeklyPlans: Record<string, WeeklyPlan>;
+  resources: BankResource[];
   tryoutDays: Record<string, TryoutDay>;
 }
 
-function makeStarterBundle(): LocalBundle {
-  const today = getLogicalDate();
+function makeFreshBundle(): LocalBundleV2 {
   const profile = createDefaultProfile();
-  profile.syllabusSeeded = true;
-  const mode = getDefaultDayMode(today, new Set());
   return {
     profile,
-    dailyLogs: {
-      [today]: createEmptyDailyLog(today, mode, profile),
-    },
-    drillSessions: [],
-    masteryLadders: [],
-    books: [],
-    syllabus: buildInitialSyllabus(),
-    tasks: [],
+    dailyProgress: {},
+    quizSessions: [],
+    mistakes: [],
+    weeklyPlans: {},
+    resources: [],
     tryoutDays: {},
   };
 }
 
-function loadLocalBundle(): LocalBundle {
+function loadLocalBundle(): LocalBundleV2 {
   try {
-    const raw = localStorage.getItem(LOCAL_STORE_KEY);
-    if (!raw) return makeStarterBundle();
-    const parsed = JSON.parse(raw) as Partial<LocalBundle>;
-    const fallback = makeStarterBundle();
-
-    let books = parsed.books ?? [];
-    let tasks = parsed.tasks ?? [];
-
-    // One-time cleanup: strip untouched legacy dummy books/tasks from earlier V1 preview
-    if (!localStorage.getItem(DUMMY_CLEANUP_FLAG)) {
-      books = books.filter(
-        (b) => !(LEGACY_DUMMY_BOOK_IDS.has(b.id) && (b.completedUnits ?? 0) === 0)
-      );
-      tasks = tasks.filter((t) => !LEGACY_DUMMY_TASK_IDS.has(t.id));
-      localStorage.setItem(DUMMY_CLEANUP_FLAG, '1');
-    }
-
+    const raw = localStorage.getItem(LOCAL_STORE_V2_KEY);
+    if (!raw) return makeFreshBundle();
+    const parsed = JSON.parse(raw) as Partial<LocalBundleV2>;
+    const fresh = makeFreshBundle();
     return {
-      profile: { ...fallback.profile, ...(parsed.profile ?? {}) },
-      dailyLogs: parsed.dailyLogs ?? fallback.dailyLogs,
-      drillSessions: parsed.drillSessions ?? [],
-      masteryLadders: parsed.masteryLadders ?? [],
-      books,
-      syllabus: parsed.syllabus && parsed.syllabus.length > 0 ? parsed.syllabus : fallback.syllabus,
-      tasks,
+      profile: {
+        ...fresh.profile,
+        ...(parsed.profile ?? {}),
+        parentWhyAnchor: {
+          ...fresh.profile.parentWhyAnchor,
+          ...(parsed.profile?.parentWhyAnchor ?? {}),
+        },
+      },
+      dailyProgress: parsed.dailyProgress ?? {},
+      quizSessions: parsed.quizSessions ?? [],
+      mistakes: parsed.mistakes ?? [],
+      weeklyPlans: parsed.weeklyPlans ?? {},
+      resources: parsed.resources ?? [],
       tryoutDays: parsed.tryoutDays ?? {},
     };
   } catch {
-    return makeStarterBundle();
+    return makeFreshBundle();
   }
-}
-
-export interface LogDrillInput {
-  subtes: SubtesCode;
-  topicName: string;
-  topicId?: string;
-  bookId?: string;
-  source: string;
-  totalSoal: number;
-  correctSoal: number;
-  durationMinutes: number;
-  fromAiLadder?: boolean;
-  notes?: string;
 }
 
 interface AppContextValue {
@@ -131,70 +162,75 @@ interface AppContextValue {
   authLoading: boolean;
   authError: string | null;
   usingLocalFallback: boolean;
-  signInGoogle: () => Promise<void>;
+  driveAccessToken: string | null;
+
+  signInGoogle: () => Promise<string | null>;
+  connectGoogleDrive: () => Promise<string | null>;
   signOutUser: () => Promise<void>;
   continueLocalMode: () => void;
   getIdToken: () => Promise<string | null>;
 
   logicalToday: string;
+  currentWeekId: string;
+  autoDayType: AutoDayType;
   profile: UserProfile;
-  todayLog: DailyLog;
-  dailyLogs: Record<string, DailyLog>;
-  drillSessions: DrillSession[];
-  masteryLadders: MasteryLadder[];
-  books: BookModule[];
-  syllabus: SyllabusTopic[];
-  tasks: TaskItem[];
+  todayProgress: DailyProgress;
+  todayFocusSubtes: SubtesCode[];
+  todayFocusNote: string;
+  dailyProgress: Record<string, DailyProgress>;
+  quizSessions: QuizSession[];
+  mistakes: MistakeItem[];
+  weeklyPlans: Record<string, WeeklyPlan>;
+  resources: BankResource[];
   tryoutDays: Record<string, TryoutDay>;
   tryoutDateSet: Set<string>;
 
   updateProfile: (patch: Partial<UserProfile>) => Promise<void>;
-  setDayMode: (newMode: DayMode) => Promise<void>;
-  logDrillSession: (input: LogDrillInput) => Promise<void>;
-  startRewardTimer: () => Promise<void>;
-  pauseRewardTimer: () => Promise<void>;
-  toggleWorkout: (type?: string, durationMinutes?: number, forceDone?: boolean) => Promise<void>;
-  saveReading: (pages: number, bookTitle: string, note: string) => Promise<void>;
-  toggleTryoutChecklist: (key: 'simulationDone' | 'scoreLogged' | 'mistakesCaptured') => Promise<void>;
-  toggleEvalChecklist: (key: 'mistakesReviewed' | 'weakRedrilled' | 'nextWeekPlanned') => Promise<void>;
+  saveQuizSession: (session: QuizSession) => Promise<void>;
+  recordQuizAnswer: (
+    session: QuizSession,
+    question: QuizQuestion,
+    selectedOption: 'A' | 'B' | 'C' | 'D' | 'E'
+  ) => Promise<QuizSession>;
+  overrideQuestionKey: (
+    session: QuizSession,
+    questionId: string,
+    verifiedOption: 'A' | 'B' | 'C' | 'D' | 'E',
+    correctedExplanationMd: string
+  ) => Promise<QuizSession>;
+  bypassCooldownOverdrive: () => Promise<void>;
+  saveTryoutToday: (score: number | undefined, note: string) => Promise<void>;
 
-  saveMasteryLadder: (ladder: MasteryLadder) => Promise<void>;
-  toggleLadderSundayReview: (ladderId: string) => Promise<void>;
-  deleteMasteryLadder: (ladderId: string) => Promise<void>;
+  addManualMistake: (input: {
+    subtes: SubtesCode;
+    topicName: string;
+    source: MistakeSource;
+    sourceLabel: string;
+    questionMarkdown: string;
+    coreConceptMd: string;
+    correctAnswerNote: string;
+    userNote: string;
+  }) => Promise<MistakeItem>;
+  toggleMistakeReviewed: (id: string) => Promise<void>;
+  incrementMistakeEscalated: (id: string) => Promise<void>;
+  deleteMistake: (id: string) => Promise<void>;
 
-  addBook: (book: Omit<BookModule, 'id' | 'createdAt' | 'updatedAt' | 'status'>) => Promise<BookModule>;
-  updateBook: (
-    bookId: string,
-    patch: Partial<
-      Pick<
-        BookModule,
-        | 'title'
-        | 'subtes'
-        | 'unitType'
-        | 'totalUnits'
-        | 'completedUnits'
-        | 'targetDate'
-        | 'resourceUrl'
-        | 'fileName'
-        | 'fileSizeKb'
-        | 'hasLocalFile'
-      >
-    >
+  saveWeeklyPlan: (plan: WeeklyPlan) => Promise<void>;
+
+  addResource: (
+    input: Omit<BankResource, 'id' | 'createdAt' | 'updatedAt'>
+  ) => Promise<BankResource>;
+  updateResource: (
+    id: string,
+    patch: Partial<Omit<BankResource, 'id' | 'createdAt'>>
   ) => Promise<void>;
-  updateBookProgress: (bookId: string, completedUnits: number) => Promise<void>;
-  deleteBook: (bookId: string) => Promise<void>;
-
-  updateSyllabusTopic: (
-    topicId: string,
-    patch: Partial<Pick<SyllabusTopic, 'masteryStatus' | 'videoUrl' | 'aiNotes'>>
-  ) => Promise<void>;
-
-  addTask: (input: { title: string; category: TaskCategory; priority: TaskPriority; dueDate: string; notes: string }) => Promise<void>;
-  toggleTask: (taskId: string) => Promise<void>;
-  deleteTask: (taskId: string) => Promise<void>;
+  deleteResource: (id: string) => Promise<void>;
 
   addTryoutDay: (dateIso: string, label: string, notes?: string) => Promise<void>;
   removeTryoutDay: (dateIso: string) => Promise<void>;
+
+  saveWebPushSubscription: (sub: WebPushSubRecord) => Promise<void>;
+  removeWebPushSubscription: (endpoint: string) => Promise<void>;
 
   exportBackupJson: () => string;
   importBackupJson: (jsonText: string) => Promise<void>;
@@ -208,13 +244,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [authLoading, setAuthLoading] = useState<boolean>(isFirebaseConfigured);
   const [authError, setAuthError] = useState<string | null>(null);
   const [usingLocalFallback, setUsingLocalFallback] = useState<boolean>(!isFirebaseConfigured);
+  const [driveAccessToken, setDriveAccessToken] = useState<string | null>(() => getDriveAccessToken());
 
   const [logicalToday, setLogicalToday] = useState<string>(() => getLogicalDate());
-  const [bundle, setBundle] = useState<LocalBundle>(() => loadLocalBundle());
+  const [bundle, setBundle] = useState<LocalBundleV2>(() => loadLocalBundle());
 
   const isCloud = Boolean(isFirebaseConfigured && user && db && !usingLocalFallback);
 
-  // Check logical date rollover every 60 seconds (handles 04:00 WIB transition cleanly!)
+  // Auto-rollover logical date at 04:00 WIB
   useEffect(() => {
     const id = window.setInterval(() => {
       const next = getLogicalDate();
@@ -223,18 +260,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => window.clearInterval(id);
   }, []);
 
-  // Persist local bundle when in local mode
+  // Persist local state when offline / pre-Firebase
   useEffect(() => {
     if (!isCloud) {
       try {
-        localStorage.setItem(LOCAL_STORE_KEY, JSON.stringify(bundle));
+        localStorage.setItem(LOCAL_STORE_V2_KEY, JSON.stringify(bundle));
       } catch {
         // ignore quota errors
       }
     }
   }, [bundle, isCloud]);
 
-  // Firebase Auth listener
+  // Firebase Auth listener locked strictly to faisalworkwithai@gmail.com
   useEffect(() => {
     if (!isFirebaseConfigured || !auth) {
       setAuthLoading(false);
@@ -243,7 +280,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (fbUser && fbUser.email && fbUser.email.toLowerCase() !== ALLOWED_EMAIL) {
         setAuthError(
-          `Akun ${fbUser.email} tidak diizinkan. Aplikasi pribadi ini terkunci khusus untuk ${ALLOWED_EMAIL}.`
+          `Akun ${fbUser.email} tidak diizinkan. Aplikasi ini dikunci khusus untuk ${ALLOWED_EMAIL}.`
         );
         await signOut(auth!);
         setUser(null);
@@ -257,108 +294,90 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return unsub;
   }, []);
 
-  // Firestore Real-Time Listeners when signed in (Cloud Mode)
-  const seededRef = useRef(false);
+  // Real-Time Firestore Listeners when signed into Cloud Mode
   useEffect(() => {
     if (!isCloud || !user || !db) return;
     const uid = user.uid;
     const firestore = db;
-
     const unsubs: Array<() => void> = [];
 
-    // 1. Profile
+    // 1. User Profile
     unsubs.push(
       onSnapshot(doc(firestore, 'users', uid), async (snap) => {
         if (snap.exists()) {
-          const data = snap.data() as UserProfile;
-          setBundle((prev) => ({ ...prev, profile: { ...createDefaultProfile(user.email || ALLOWED_EMAIL, user.displayName || 'Faisal'), ...data } }));
-          if (!data.syllabusSeeded && !seededRef.current) {
-            seededRef.current = true;
-            const batch = writeBatch(firestore);
-            for (const topic of buildInitialSyllabus()) {
-              batch.set(doc(firestore, 'users', uid, 'syllabus', topic.id), cleanForFirestore(topic));
-            }
-            batch.set(doc(firestore, 'users', uid), { syllabusSeeded: true }, { merge: true });
-            await batch.commit();
-          }
-        } else if (!seededRef.current) {
-          seededRef.current = true;
+          const data = snap.data() as Partial<UserProfile>;
+          const defaults = createDefaultProfile(user.email || ALLOWED_EMAIL, user.displayName || 'Faisal');
+          setBundle((prev) => ({
+            ...prev,
+            profile: {
+              ...defaults,
+              ...data,
+              parentWhyAnchor: {
+                ...defaults.parentWhyAnchor,
+                ...(data.parentWhyAnchor ?? {}),
+              },
+            },
+          }));
+        } else {
           const initial = createDefaultProfile(user.email || ALLOWED_EMAIL, user.displayName || 'Faisal');
-          initial.syllabusSeeded = true;
-          const batch = writeBatch(firestore);
-          batch.set(doc(firestore, 'users', uid), cleanForFirestore(initial, false));
-          for (const topic of buildInitialSyllabus()) {
-            batch.set(doc(firestore, 'users', uid, 'syllabus', topic.id), cleanForFirestore(topic));
-          }
-          await batch.commit();
+          await setDoc(doc(firestore, 'users', uid), cleanForFirestore(initial, false));
         }
       })
     );
 
-    // 2. Daily Logs
+    // 2. Daily Progress
     unsubs.push(
-      onSnapshot(collection(firestore, 'users', uid, 'dailyLogs'), (snap) => {
-        const logs: Record<string, DailyLog> = {};
+      onSnapshot(collection(firestore, 'users', uid, 'dailyProgress'), (snap) => {
+        const map: Record<string, DailyProgress> = {};
         snap.forEach((d) => {
-          logs[d.id] = d.data() as DailyLog;
+          map[d.id] = d.data() as DailyProgress;
         });
-        setBundle((prev) => ({ ...prev, dailyLogs: logs }));
+        setBundle((prev) => ({ ...prev, dailyProgress: map }));
       })
     );
 
-    // 3. Drill Sessions
+    // 3. Quiz Sessions
     unsubs.push(
-      onSnapshot(collection(firestore, 'users', uid, 'drillSessions'), (snap) => {
+      onSnapshot(collection(firestore, 'users', uid, 'quizSessions'), (snap) => {
         const items = snap.docs
-          .map((d) => ({ ...(d.data() as DrillSession), id: d.id }))
-          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-        setBundle((prev) => ({ ...prev, drillSessions: items }));
-      })
-    );
-
-    // 4. Mastery Ladders
-    unsubs.push(
-      onSnapshot(collection(firestore, 'users', uid, 'masteryLadders'), (snap) => {
-        const items = snap.docs
-          .map((d) => ({ ...(d.data() as MasteryLadder), id: d.id }))
+          .map((d) => ({ ...(d.data() as QuizSession), id: d.id }))
           .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-        setBundle((prev) => ({ ...prev, masteryLadders: items }));
+        setBundle((prev) => ({ ...prev, quizSessions: items }));
       })
     );
 
-    // 5. Books
+    // 4. Mistakes
     unsubs.push(
-      onSnapshot(collection(firestore, 'users', uid, 'books'), (snap) => {
+      onSnapshot(collection(firestore, 'users', uid, 'mistakes'), (snap) => {
         const items = snap.docs
-          .map((d) => ({ ...(d.data() as BookModule), id: d.id }))
-          .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-        setBundle((prev) => ({ ...prev, books: items }));
-      })
-    );
-
-    // 6. Syllabus
-    unsubs.push(
-      onSnapshot(collection(firestore, 'users', uid, 'syllabus'), (snap) => {
-        const items = snap.docs
-          .map((d) => ({ ...(d.data() as SyllabusTopic), id: d.id }))
-          .sort((a, b) => a.order - b.order);
-        if (items.length > 0) {
-          setBundle((prev) => ({ ...prev, syllabus: items }));
-        }
-      })
-    );
-
-    // 7. Tasks
-    unsubs.push(
-      onSnapshot(collection(firestore, 'users', uid, 'tasks'), (snap) => {
-        const items = snap.docs
-          .map((d) => ({ ...(d.data() as TaskItem), id: d.id }))
+          .map((d) => ({ ...(d.data() as MistakeItem), id: d.id }))
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-        setBundle((prev) => ({ ...prev, tasks: items }));
+        setBundle((prev) => ({ ...prev, mistakes: items }));
       })
     );
 
-    // 8. Tryout Days
+    // 5. Weekly Plans
+    unsubs.push(
+      onSnapshot(collection(firestore, 'users', uid, 'weeklyPlans'), (snap) => {
+        const map: Record<string, WeeklyPlan> = {};
+        snap.forEach((d) => {
+          map[d.id] = d.data() as WeeklyPlan;
+        });
+        setBundle((prev) => ({ ...prev, weeklyPlans: map }));
+      })
+    );
+
+    // 6. Bank Resources
+    unsubs.push(
+      onSnapshot(collection(firestore, 'users', uid, 'resources'), (snap) => {
+        const items = snap.docs
+          .map((d) => ({ ...(d.data() as BankResource), id: d.id }))
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        setBundle((prev) => ({ ...prev, resources: items }));
+      })
+    );
+
+    // 7. Tryout Days
     unsubs.push(
       onSnapshot(collection(firestore, 'users', uid, 'tryoutDays'), (snap) => {
         const map: Record<string, TryoutDay> = {};
@@ -374,25 +393,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [isCloud, user]);
 
+  const currentWeekId = useMemo(() => getWeekId(logicalToday), [logicalToday]);
   const tryoutDateSet = useMemo(() => new Set(Object.keys(bundle.tryoutDays)), [bundle.tryoutDays]);
+  const autoDayType = useMemo(
+    () => detectAutoDayType(logicalToday, tryoutDateSet),
+    [logicalToday, tryoutDateSet]
+  );
 
-  const todayLog = useMemo<DailyLog>(() => {
-    const existing = bundle.dailyLogs[logicalToday];
-    if (existing) return existing;
-    const defaultMode = getDefaultDayMode(logicalToday, tryoutDateSet);
-    return createEmptyDailyLog(logicalToday, defaultMode, bundle.profile);
-  }, [bundle.dailyLogs, logicalToday, tryoutDateSet, bundle.profile]);
+  // Pull today's focus & target automatically from locked WeeklyPlan if present!
+  const todayPlannedDay = useMemo(() => {
+    const activePlan = bundle.weeklyPlans[currentWeekId];
+    if (!activePlan) return null;
+    return activePlan.dailyTargets.find((d) => d.dateIso === logicalToday) ?? null;
+  }, [bundle.weeklyPlans, currentWeekId, logicalToday]);
 
-  const persistDailyLog = useCallback(
-    async (nextLog: DailyLog) => {
-      const updated = { ...nextLog, updatedAt: new Date().toISOString() };
+  const todayTargetSoal = useMemo(() => {
+    if (autoDayType !== 'drill') return 0;
+    return todayPlannedDay?.targetSoal ?? bundle.profile.defaultDailyTarget;
+  }, [autoDayType, todayPlannedDay, bundle.profile.defaultDailyTarget]);
+
+  const todayProgress = useMemo<DailyProgress>(() => {
+    const existing = bundle.dailyProgress[logicalToday];
+    if (existing) {
+      return {
+        ...existing,
+        targetSoal: existing.targetSoal || todayTargetSoal,
+      };
+    }
+    return createEmptyDailyProgress(logicalToday, todayTargetSoal);
+  }, [bundle.dailyProgress, logicalToday, todayTargetSoal]);
+
+  const persistDailyProgress = useCallback(
+    async (next: DailyProgress) => {
+      const updated = { ...next, updatedAt: new Date().toISOString() };
       setBundle((prev) => ({
         ...prev,
-        dailyLogs: { ...prev.dailyLogs, [updated.logicalDate]: updated },
+        dailyProgress: { ...prev.dailyProgress, [updated.logicalDate]: updated },
       }));
       if (isCloud && user && db) {
         await setDoc(
-          doc(db, 'users', user.uid, 'dailyLogs', updated.logicalDate),
+          doc(db, 'users', user.uid, 'dailyProgress', updated.logicalDate),
           cleanForFirestore(updated, false)
         );
       }
@@ -400,17 +440,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [isCloud, user]
   );
 
-  const signInGoogle = useCallback(async () => {
-    if (!auth) return;
+  const updateProfile = useCallback(
+    async (patch: Partial<UserProfile>) => {
+      const next: UserProfile = {
+        ...bundle.profile,
+        ...patch,
+        updatedAt: new Date().toISOString(),
+      };
+      setBundle((prev) => ({ ...prev, profile: next }));
+      if (isCloud && user && db) {
+        await setDoc(doc(db, 'users', user.uid), cleanForFirestore(next, false), { merge: true });
+      }
+    },
+    [bundle.profile, isCloud, user]
+  );
+
+  const signInGoogle = useCallback(async (): Promise<string | null> => {
+    if (!auth) return null;
     setAuthError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      const result = await signInWithPopup(auth, googleProvider);
+      const cred = GoogleAuthProvider.credentialFromResult(result);
+      if (cred?.accessToken) {
+        saveDriveAccessToken(cred.accessToken);
+        setDriveAccessToken(cred.accessToken);
+        return cred.accessToken;
+      }
+      return null;
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Gagal login dengan Google.');
+      setAuthError(err instanceof Error ? err.message : 'Gagal masuk dengan Google.');
+      return null;
     }
   }, []);
 
+  const connectGoogleDrive = useCallback(async (): Promise<string | null> => {
+    if (auth) {
+      return signInGoogle();
+    }
+    return null;
+  }, [signInGoogle]);
+
   const signOutUser = useCallback(async () => {
+    clearDriveAccessToken();
+    setDriveAccessToken(null);
     if (auth) await signOut(auth);
     setUser(null);
   }, []);
@@ -428,427 +500,375 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [user]);
 
-  const updateProfile = useCallback(
-    async (patch: Partial<UserProfile>) => {
-      const next: UserProfile = {
-        ...bundle.profile,
-        ...patch,
-        updatedAt: new Date().toISOString(),
-      };
-      setBundle((prev) => ({ ...prev, profile: next }));
-      if (isCloud && user && db) {
-        await setDoc(doc(db, 'users', user.uid), cleanForFirestore(next, false), { merge: true });
-      }
-    },
-    [bundle.profile, isCloud, user]
-  );
-
-  const setDayMode = useCallback(
-    async (newMode: DayMode) => {
-      const newTarget = bundle.profile.dayModeDefaults[newMode];
-      const allClearUnlocked = newTarget > 0 && todayLog.completedSoal >= newTarget;
-      await persistDailyLog({
-        ...todayLog,
-        dayMode: newMode,
-        targetSoal: newTarget,
-        allClearUnlocked,
-      });
-    },
-    [bundle.profile.dayModeDefaults, todayLog, persistDailyLog]
-  );
-
-  const logDrillSession = useCallback(
-    async (input: LogDrillInput) => {
-      const now = new Date().toISOString();
-      const id = `drill_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const session: DrillSession = {
-        id,
-        logicalDate: logicalToday,
-        subtes: input.subtes,
-        topicId: input.topicId,
-        topicName: input.topicName.trim() || `Latihan ${input.subtes}`,
-        bookId: input.bookId || undefined,
-        source: input.source.trim() || 'Mandiri',
-        totalSoal: Math.max(1, Math.round(input.totalSoal)),
-        correctSoal: Math.min(Math.max(0, Math.round(input.correctSoal)), Math.max(1, Math.round(input.totalSoal))),
-        durationMinutes: Math.max(1, Math.round(input.durationMinutes)),
-        fromAiLadder: Boolean(input.fromAiLadder),
-        notes: input.notes?.trim() || '',
-        createdAt: now,
-      };
-
-      // 1. Update drill sessions list
-      setBundle((prev) => ({ ...prev, drillSessions: [session, ...prev.drillSessions] }));
-      if (isCloud && user && db) {
-        await setDoc(doc(db, 'users', user.uid, 'drillSessions', id), cleanForFirestore(session));
-      }
-
-      // 2. Update Today's Daily Log (Dual-Track + Reward Wallet + Milestone + All Clear!)
-      const newCompleted = todayLog.completedSoal + session.totalSoal;
-      let addedReward = session.totalSoal * bundle.profile.rewardMinutesPerSoal;
-      let milestoneAwarded = todayLog.milestoneAwarded;
-
-      if (!milestoneAwarded && newCompleted >= bundle.profile.milestoneSoal) {
-        addedReward += bundle.profile.milestoneBonusMinutes;
-        milestoneAwarded = true;
-      }
-      if (session.fromAiLadder) {
-        addedReward += bundle.profile.ladderBonusMinutes;
-      }
-
-      const allClearUnlocked =
-        todayLog.targetSoal > 0 && newCompleted >= todayLog.targetSoal;
-
-      await persistDailyLog({
-        ...todayLog,
-        completedSoal: newCompleted,
-        earnedRewardMinutes: Math.round((todayLog.earnedRewardMinutes + addedReward) * 10) / 10,
-        milestoneAwarded,
-        allClearUnlocked,
-      });
-
-      // 3. Dual-Track Sync: Increment linked Book / E-Module progress!
-      if (session.bookId) {
-        const targetBook = bundle.books.find((b) => b.id === session.bookId);
-        if (targetBook) {
-          const delta = targetBook.unitType === 'soal' ? session.totalSoal : 1;
-          const nextDone = Math.min(targetBook.totalUnits, targetBook.completedUnits + delta);
-          const updatedBook: BookModule = {
-            ...targetBook,
-            completedUnits: nextDone,
-            status: nextDone >= targetBook.totalUnits ? 'completed' : 'active',
-            updatedAt: now,
-          };
-          setBundle((prev) => ({
-            ...prev,
-            books: prev.books.map((b) => (b.id === updatedBook.id ? updatedBook : b)),
-          }));
-          if (isCloud && user && db) {
-            await setDoc(doc(db, 'users', user.uid, 'books', updatedBook.id), cleanForFirestore(updatedBook));
-          }
-        }
-      }
-    },
-    [logicalToday, todayLog, bundle.profile, bundle.books, isCloud, user, persistDailyLog]
-  );
-
-  const startRewardTimer = useCallback(async () => {
-    const { remainingSeconds, usedSeconds } = computeRemainingRewardSeconds(todayLog);
-    if (remainingSeconds <= 0 && !todayLog.allClearUnlocked) return;
-    if (todayLog.activeTimer.running) return;
-    await persistDailyLog({
-      ...todayLog,
-      activeTimer: {
-        running: true,
-        startedAt: Date.now(),
-        baseUsedSeconds: usedSeconds,
-      },
-    });
-  }, [todayLog, persistDailyLog]);
-
-  const pauseRewardTimer = useCallback(async () => {
-    if (!todayLog.activeTimer.running) return;
-    const { usedSeconds } = computeRemainingRewardSeconds(todayLog);
-    await persistDailyLog({
-      ...todayLog,
-      usedRewardMinutes: Math.round((usedSeconds / 60) * 10) / 10,
-      activeTimer: {
-        running: false,
-        startedAt: null,
-        baseUsedSeconds: usedSeconds,
-      },
-    });
-  }, [todayLog, persistDailyLog]);
-
-  const toggleWorkout = useCallback(
-    async (type?: string, durationMinutes?: number, forceDone?: boolean) => {
-      const nextDone = forceDone !== undefined ? forceDone : !todayLog.workout.done;
-      const bonusDelta =
-        nextDone && !todayLog.workout.done
-          ? bundle.profile.workoutBonusMinutes
-          : !nextDone && todayLog.workout.done
-            ? -bundle.profile.workoutBonusMinutes
-            : 0;
-      await persistDailyLog({
-        ...todayLog,
-        earnedRewardMinutes: Math.max(0, todayLog.earnedRewardMinutes + bonusDelta),
-        workout: {
-          done: nextDone,
-          type: type ?? todayLog.workout.type,
-          durationMinutes: durationMinutes ?? todayLog.workout.durationMinutes,
-        },
-      });
-    },
-    [todayLog, bundle.profile.workoutBonusMinutes, persistDailyLog]
-  );
-
-  const saveReading = useCallback(
-    async (pages: number, bookTitle: string, note: string) => {
-      const safePages = Math.max(0, Math.round(pages));
-      const nowDone = safePages >= todayLog.reading.targetPages;
-      const wasDone = todayLog.reading.done;
-      const bonusDelta =
-        nowDone && !wasDone
-          ? bundle.profile.readingBonusMinutes
-          : !nowDone && wasDone
-            ? -bundle.profile.readingBonusMinutes
-            : 0;
-
-      await persistDailyLog({
-        ...todayLog,
-        earnedRewardMinutes: Math.max(0, todayLog.earnedRewardMinutes + bonusDelta),
-        reading: {
-          ...todayLog.reading,
-          done: nowDone,
-          pages: safePages,
-          bookTitle: bookTitle.trim(),
-          note: note.trim(),
-        },
-      });
-    },
-    [todayLog, bundle.profile.readingBonusMinutes, persistDailyLog]
-  );
-
-  const toggleTryoutChecklist = useCallback(
-    async (key: 'simulationDone' | 'scoreLogged' | 'mistakesCaptured') => {
-      const cur = todayLog.tryoutChecklist ?? {
-        simulationDone: false,
-        scoreLogged: false,
-        mistakesCaptured: false,
-      };
-      const next = { ...cur, [key]: !cur[key] };
-      const allDone = next.simulationDone && next.scoreLogged && next.mistakesCaptured;
-      await persistDailyLog({
-        ...todayLog,
-        tryoutChecklist: next,
-        allClearUnlocked: todayLog.dayMode === 'tryout_day' ? allDone : todayLog.allClearUnlocked,
-      });
-    },
-    [todayLog, persistDailyLog]
-  );
-
-  const toggleEvalChecklist = useCallback(
-    async (key: 'mistakesReviewed' | 'weakRedrilled' | 'nextWeekPlanned') => {
-      const cur = todayLog.evalChecklist ?? {
-        mistakesReviewed: false,
-        weakRedrilled: false,
-        nextWeekPlanned: false,
-      };
-      const next = { ...cur, [key]: !cur[key] };
-      const allDone = next.mistakesReviewed && next.weakRedrilled && next.nextWeekPlanned;
-      await persistDailyLog({
-        ...todayLog,
-        evalChecklist: next,
-        allClearUnlocked: todayLog.dayMode === 'sunday_eval' ? allDone : todayLog.allClearUnlocked,
-      });
-    },
-    [todayLog, persistDailyLog]
-  );
-
-  const saveMasteryLadder = useCallback(
-    async (ladder: MasteryLadder) => {
-      const updated = { ...ladder, updatedAt: new Date().toISOString() };
+  const saveQuizSession = useCallback(
+    async (session: QuizSession) => {
+      const updated = { ...session, updatedAt: new Date().toISOString() };
       setBundle((prev) => {
-        const exists = prev.masteryLadders.some((l) => l.id === updated.id);
+        const exists = prev.quizSessions.some((s) => s.id === updated.id);
         return {
           ...prev,
-          masteryLadders: exists
-            ? prev.masteryLadders.map((l) => (l.id === updated.id ? updated : l))
-            : [updated, ...prev.masteryLadders],
+          quizSessions: exists
+            ? prev.quizSessions.map((s) => (s.id === updated.id ? updated : s))
+            : [updated, ...prev.quizSessions],
         };
       });
       if (isCloud && user && db) {
-        await setDoc(doc(db, 'users', user.uid, 'masteryLadders', updated.id), cleanForFirestore(updated));
+        await setDoc(doc(db, 'users', user.uid, 'quizSessions', updated.id), cleanForFirestore(updated));
       }
     },
     [isCloud, user]
   );
 
-  const toggleLadderSundayReview = useCallback(
-    async (ladderId: string) => {
-      const found = bundle.masteryLadders.find((l) => l.id === ladderId);
-      if (!found) return;
-      await saveMasteryLadder({ ...found, needsSundayReview: !found.needsSundayReview });
-    },
-    [bundle.masteryLadders, saveMasteryLadder]
-  );
-
-  const deleteMasteryLadder = useCallback(
-    async (ladderId: string) => {
-      setBundle((prev) => ({
-        ...prev,
-        masteryLadders: prev.masteryLadders.filter((l) => l.id !== ladderId),
-      }));
-      if (isCloud && user && db) {
-        await deleteDoc(doc(db, 'users', user.uid, 'masteryLadders', ladderId));
-      }
-    },
-    [isCloud, user]
-  );
-
-  const addBook = useCallback(
-    async (input: Omit<BookModule, 'id' | 'createdAt' | 'updatedAt' | 'status'>): Promise<BookModule> => {
+  const addManualMistake = useCallback(
+    async (input: {
+      subtes: SubtesCode;
+      topicName: string;
+      source: MistakeSource;
+      sourceLabel: string;
+      questionMarkdown: string;
+      coreConceptMd: string;
+      correctAnswerNote: string;
+      userNote: string;
+    }): Promise<MistakeItem> => {
       const now = new Date().toISOString();
-      const id = `book_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const item: BookModule = {
-        ...input,
+      const id = `mst_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const item: MistakeItem = {
         id,
-        status: input.completedUnits >= input.totalUnits ? 'completed' : 'active',
+        logicalDate: logicalToday,
+        weekId: currentWeekId,
+        subtes: input.subtes,
+        topicName: input.topicName.trim() || `Soal ${input.subtes}`,
+        source: input.source,
+        sourceLabel: input.sourceLabel.trim() || 'Input Manual',
+        questionMarkdown: input.questionMarkdown.trim(),
+        coreConceptMd: input.coreConceptMd.trim(),
+        correctAnswerNote: input.correctAnswerNote.trim(),
+        userNote: input.userNote.trim(),
+        reviewed: false,
+        escalatedCount: 0,
         createdAt: now,
         updatedAt: now,
       };
-      setBundle((prev) => ({ ...prev, books: [...prev.books, item] }));
+      setBundle((prev) => ({ ...prev, mistakes: [item, ...prev.mistakes] }));
       if (isCloud && user && db) {
-        await setDoc(doc(db, 'users', user.uid, 'books', id), cleanForFirestore(item));
+        await setDoc(doc(db, 'users', user.uid, 'mistakes', id), cleanForFirestore(item));
+      }
+
+      // Also reflect manual external mistake in subtes weakness stats so Sunday Radar sees it immediately!
+      if (input.source !== 'web_quiz') {
+        const curStat = todayProgress.subtesStats[input.subtes] ?? { total: 0, correct: 0 };
+        await persistDailyProgress({
+          ...todayProgress,
+          subtesStats: {
+            ...todayProgress.subtesStats,
+            [input.subtes]: { total: curStat.total + 1, correct: curStat.correct },
+          },
+        });
+      }
+      return item;
+    },
+    [logicalToday, currentWeekId, isCloud, user, todayProgress, persistDailyProgress]
+  );
+
+  const recordQuizAnswer = useCallback(
+    async (
+      session: QuizSession,
+      question: QuizQuestion,
+      selectedOption: 'A' | 'B' | 'C' | 'D' | 'E'
+    ): Promise<QuizSession> => {
+      const nowIso = new Date().toISOString();
+      const alreadyAnswered = Boolean(session.answers[question.id]);
+      const isCorrect = selectedOption === question.correctOption;
+
+      const nextAnswers = {
+        ...session.answers,
+        [question.id]: {
+          questionId: question.id,
+          selectedOption,
+          isCorrect,
+          answeredAt: nowIso,
+        },
+      };
+
+      const answeredCount = Object.keys(nextAnswers).length;
+      const updatedSession: QuizSession = {
+        ...session,
+        answers: nextAnswers,
+        completed: answeredCount >= session.questions.length,
+        updatedAt: nowIso,
+      };
+      await saveQuizSession(updatedSession);
+
+      // Update Daily Progress + Cooldown trigger + LastActiveAt (only on first answer for this question)
+      if (!alreadyAnswered) {
+        const target = todayProgress.targetSoal || bundle.profile.defaultDailyTarget;
+        const nextCompleted = todayProgress.completedSoal + 1;
+        const nextCorrect = todayProgress.correctSoal + (isCorrect ? 1 : 0);
+        const nextOverdrive =
+          target > 0 && nextCompleted > target ? nextCompleted - target : todayProgress.overdriveSoal;
+
+        // Trigger Cooldown Countdown automatically right when daily target is hit (unless already bypassed/triggered)
+        let nextCooldownEndsAt = todayProgress.cooldownEndsAt;
+        if (
+          autoDayType === 'drill' &&
+          target > 0 &&
+          todayProgress.completedSoal < target &&
+          nextCompleted >= target &&
+          !todayProgress.cooldownBypassed &&
+          !todayProgress.cooldownEndsAt
+        ) {
+          nextCooldownEndsAt = Date.now() + bundle.profile.cooldownMinutes * 60_000;
+        }
+
+        const prevSub = todayProgress.subtesStats[question.subtes] ?? { total: 0, correct: 0 };
+        await persistDailyProgress({
+          ...todayProgress,
+          targetSoal: target,
+          completedSoal: nextCompleted,
+          correctSoal: nextCorrect,
+          overdriveSoal: nextOverdrive,
+          cooldownEndsAt: nextCooldownEndsAt,
+          subtesStats: {
+            ...todayProgress.subtesStats,
+            [question.subtes]: {
+              total: prevSub.total + 1,
+              correct: prevSub.correct + (isCorrect ? 1 : 0),
+            },
+          },
+        });
+
+        // Stamp lastActiveAt so hourly accountability bot knows Faisal is actively drilling!
+        await updateProfile({ lastActiveAt: nowIso });
+
+        // Automatically capture wrong answers into Mistakes for Sunday Evaluation!
+        if (!isCorrect) {
+          await addManualMistake({
+            subtes: question.subtes,
+            topicName: question.topicName,
+            source: 'web_quiz',
+            sourceLabel: session.resourceTitle
+              ? `${session.resourceTitle}${session.sectionLabel ? ` (${session.sectionLabel})` : ''}`
+              : session.prompt.slice(0, 60) || 'AI Drill',
+            questionMarkdown: question.originalQuestionMd || question.questionMarkdown,
+            coreConceptMd: question.explanationMarkdown.slice(0, 500),
+            correctAnswerNote: `Kunci: ${question.correctOption} (Kamu pilih ${selectedOption})`,
+            userNote: '',
+          });
+        }
+      }
+
+      return updatedSession;
+    },
+    [
+      saveQuizSession,
+      todayProgress,
+      bundle.profile.defaultDailyTarget,
+      bundle.profile.cooldownMinutes,
+      autoDayType,
+      persistDailyProgress,
+      updateProfile,
+      addManualMistake,
+    ]
+  );
+
+  const overrideQuestionKey = useCallback(
+    async (
+      session: QuizSession,
+      questionId: string,
+      verifiedOption: 'A' | 'B' | 'C' | 'D' | 'E',
+      correctedExplanationMd: string
+    ): Promise<QuizSession> => {
+      const nextQuestions = session.questions.map((q) =>
+        q.id === questionId
+          ? {
+              ...q,
+              correctOption: verifiedOption,
+              explanationMarkdown: correctedExplanationMd,
+              verifiedKey: true,
+            }
+          : q
+      );
+
+      const prevAnswer = session.answers[questionId];
+      const nextAnswers = { ...session.answers };
+      if (prevAnswer) {
+        nextAnswers[questionId] = {
+          ...prevAnswer,
+          isCorrect: prevAnswer.selectedOption === verifiedOption,
+        };
+      }
+
+      const updated: QuizSession = {
+        ...session,
+        questions: nextQuestions,
+        answers: nextAnswers,
+        updatedAt: new Date().toISOString(),
+      };
+      await saveQuizSession(updated);
+      return updated;
+    },
+    [saveQuizSession]
+  );
+
+  const bypassCooldownOverdrive = useCallback(async () => {
+    await persistDailyProgress({
+      ...todayProgress,
+      cooldownBypassed: true,
+      cooldownEndsAt: null,
+    });
+  }, [todayProgress, persistDailyProgress]);
+
+  const saveTryoutToday = useCallback(
+    async (score: number | undefined, note: string) => {
+      await persistDailyProgress({
+        ...todayProgress,
+        tryoutScore: score,
+        tryoutNote: note.trim(),
+      });
+      const existingTo = bundle.tryoutDays[logicalToday];
+      if (existingTo) {
+        const updatedTo: TryoutDay = {
+          ...existingTo,
+          score,
+          notes: note.trim(),
+        };
+        setBundle((prev) => ({
+          ...prev,
+          tryoutDays: { ...prev.tryoutDays, [logicalToday]: updatedTo },
+        }));
+        if (isCloud && user && db) {
+          await setDoc(
+            doc(db, 'users', user.uid, 'tryoutDays', logicalToday),
+            cleanForFirestore(updatedTo, false)
+          );
+        }
+      }
+    },
+    [todayProgress, persistDailyProgress, bundle.tryoutDays, logicalToday, isCloud, user]
+  );
+
+  const toggleMistakeReviewed = useCallback(
+    async (id: string) => {
+      const target = bundle.mistakes.find((m) => m.id === id);
+      if (!target) return;
+      const updated: MistakeItem = {
+        ...target,
+        reviewed: !target.reviewed,
+        updatedAt: new Date().toISOString(),
+      };
+      setBundle((prev) => ({
+        ...prev,
+        mistakes: prev.mistakes.map((m) => (m.id === id ? updated : m)),
+      }));
+      if (isCloud && user && db) {
+        await setDoc(doc(db, 'users', user.uid, 'mistakes', id), cleanForFirestore(updated));
+      }
+    },
+    [bundle.mistakes, isCloud, user]
+  );
+
+  const incrementMistakeEscalated = useCallback(
+    async (id: string) => {
+      const target = bundle.mistakes.find((m) => m.id === id);
+      if (!target) return;
+      const updated: MistakeItem = {
+        ...target,
+        escalatedCount: target.escalatedCount + 1,
+        reviewed: true,
+        updatedAt: new Date().toISOString(),
+      };
+      setBundle((prev) => ({
+        ...prev,
+        mistakes: prev.mistakes.map((m) => (m.id === id ? updated : m)),
+      }));
+      if (isCloud && user && db) {
+        await setDoc(doc(db, 'users', user.uid, 'mistakes', id), cleanForFirestore(updated));
+      }
+    },
+    [bundle.mistakes, isCloud, user]
+  );
+
+  const deleteMistake = useCallback(
+    async (id: string) => {
+      setBundle((prev) => ({ ...prev, mistakes: prev.mistakes.filter((m) => m.id !== id) }));
+      if (isCloud && user && db) {
+        await deleteDoc(doc(db, 'users', user.uid, 'mistakes', id));
+      }
+    },
+    [isCloud, user]
+  );
+
+  const saveWeeklyPlan = useCallback(
+    async (plan: WeeklyPlan) => {
+      const updated = { ...plan, updatedAt: new Date().toISOString() };
+      setBundle((prev) => ({
+        ...prev,
+        weeklyPlans: { ...prev.weeklyPlans, [updated.weekId]: updated },
+      }));
+      if (isCloud && user && db) {
+        await setDoc(
+          doc(db, 'users', user.uid, 'weeklyPlans', updated.weekId),
+          cleanForFirestore(updated, false)
+        );
+      }
+    },
+    [isCloud, user]
+  );
+
+  const addResource = useCallback(
+    async (
+      input: Omit<BankResource, 'id' | 'createdAt' | 'updatedAt'>
+    ): Promise<BankResource> => {
+      const now = new Date().toISOString();
+      const id = `res_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const item: BankResource = {
+        ...input,
+        id,
+        createdAt: now,
+        updatedAt: now,
+      };
+      setBundle((prev) => ({ ...prev, resources: [item, ...prev.resources] }));
+      if (isCloud && user && db) {
+        await setDoc(doc(db, 'users', user.uid, 'resources', id), cleanForFirestore(item));
       }
       return item;
     },
     [isCloud, user]
   );
 
-  const updateBook = useCallback(
-    async (
-      bookId: string,
-      patch: Partial<
-        Pick<
-          BookModule,
-          | 'title'
-          | 'subtes'
-          | 'unitType'
-          | 'totalUnits'
-          | 'completedUnits'
-          | 'targetDate'
-          | 'resourceUrl'
-          | 'fileName'
-          | 'fileSizeKb'
-          | 'hasLocalFile'
-        >
-      >
-    ) => {
-      const target = bundle.books.find((b) => b.id === bookId);
+  const updateResource = useCallback(
+    async (id: string, patch: Partial<Omit<BankResource, 'id' | 'createdAt'>>) => {
+      const target = bundle.resources.find((r) => r.id === id);
       if (!target) return;
-      const nextTotal = Math.max(1, Math.round(patch.totalUnits ?? target.totalUnits));
-      const nextCompleted = Math.max(
-        0,
-        Math.min(nextTotal, Math.round(patch.completedUnits ?? target.completedUnits))
-      );
-      const updated: BookModule = {
-        ...target,
-        ...patch,
-        totalUnits: nextTotal,
-        completedUnits: nextCompleted,
-        status: nextCompleted >= nextTotal ? 'completed' : 'active',
-        updatedAt: new Date().toISOString(),
-      };
-      setBundle((prev) => ({
-        ...prev,
-        books: prev.books.map((b) => (b.id === bookId ? updated : b)),
-      }));
-      if (isCloud && user && db) {
-        await setDoc(doc(db, 'users', user.uid, 'books', bookId), cleanForFirestore(updated));
-      }
-    },
-    [bundle.books, isCloud, user]
-  );
-
-  const updateBookProgress = useCallback(
-    async (bookId: string, completedUnits: number) => {
-      await updateBook(bookId, { completedUnits });
-    },
-    [updateBook]
-  );
-
-  const deleteBook = useCallback(
-    async (bookId: string) => {
-      setBundle((prev) => ({ ...prev, books: prev.books.filter((b) => b.id !== bookId) }));
-      await deleteModuleFile(bookId);
-      if (isCloud && user && db) {
-        await deleteDoc(doc(db, 'users', user.uid, 'books', bookId));
-      }
-    },
-    [isCloud, user]
-  );
-
-  const updateSyllabusTopic = useCallback(
-    async (
-      topicId: string,
-      patch: Partial<Pick<SyllabusTopic, 'masteryStatus' | 'videoUrl' | 'aiNotes'>>
-    ) => {
-      const target = bundle.syllabus.find((s) => s.id === topicId);
-      if (!target) return;
-      const updated: SyllabusTopic = {
+      const updated: BankResource = {
         ...target,
         ...patch,
         updatedAt: new Date().toISOString(),
       };
       setBundle((prev) => ({
         ...prev,
-        syllabus: prev.syllabus.map((s) => (s.id === topicId ? updated : s)),
+        resources: prev.resources.map((r) => (r.id === id ? updated : r)),
       }));
       if (isCloud && user && db) {
-        await setDoc(doc(db, 'users', user.uid, 'syllabus', topicId), cleanForFirestore(updated));
+        await setDoc(doc(db, 'users', user.uid, 'resources', id), cleanForFirestore(updated));
       }
     },
-    [bundle.syllabus, isCloud, user]
+    [bundle.resources, isCloud, user]
   );
 
-  const addTask = useCallback(
-    async (input: {
-      title: string;
-      category: TaskCategory;
-      priority: TaskPriority;
-      dueDate: string;
-      notes: string;
-    }) => {
-      const now = new Date().toISOString();
-      const id = `task_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const item: TaskItem = {
-        id,
-        title: input.title.trim(),
-        category: input.category,
-        priority: input.priority,
-        dueDate: input.dueDate,
-        done: false,
-        notes: input.notes.trim(),
-        createdAt: now,
-        updatedAt: now,
-      };
-      setBundle((prev) => ({ ...prev, tasks: [item, ...prev.tasks] }));
+  const deleteResource = useCallback(
+    async (id: string) => {
+      const target = bundle.resources.find((r) => r.id === id);
+      setBundle((prev) => ({ ...prev, resources: prev.resources.filter((r) => r.id !== id) }));
+      await deleteModuleFile(id);
+      if (target?.driveFileId && driveAccessToken) {
+        await deleteFileFromDrive(target.driveFileId, driveAccessToken);
+      }
       if (isCloud && user && db) {
-        await setDoc(doc(db, 'users', user.uid, 'tasks', id), cleanForFirestore(item));
+        await deleteDoc(doc(db, 'users', user.uid, 'resources', id));
       }
     },
-    [isCloud, user]
-  );
-
-  const toggleTask = useCallback(
-    async (taskId: string) => {
-      const target = bundle.tasks.find((t) => t.id === taskId);
-      if (!target) return;
-      const updated: TaskItem = {
-        ...target,
-        done: !target.done,
-        updatedAt: new Date().toISOString(),
-      };
-      setBundle((prev) => ({
-        ...prev,
-        tasks: prev.tasks.map((t) => (t.id === taskId ? updated : t)),
-      }));
-      if (isCloud && user && db) {
-        await setDoc(doc(db, 'users', user.uid, 'tasks', taskId), cleanForFirestore(updated));
-      }
-    },
-    [bundle.tasks, isCloud, user]
-  );
-
-  const deleteTask = useCallback(
-    async (taskId: string) => {
-      setBundle((prev) => ({ ...prev, tasks: prev.tasks.filter((t) => t.id !== taskId) }));
-      if (isCloud && user && db) {
-        await deleteDoc(doc(db, 'users', user.uid, 'tasks', taskId));
-      }
-    },
-    [isCloud, user]
+    [bundle.resources, driveAccessToken, isCloud, user]
   );
 
   const addTryoutDay = useCallback(
@@ -856,7 +876,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const item: TryoutDay = {
         date: dateIso,
         label: label.trim() || 'Tryout UTBK-SNBT',
-        evaluated: false,
         notes: notes.trim(),
         createdAt: new Date().toISOString(),
       };
@@ -867,20 +886,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (isCloud && user && db) {
         await setDoc(doc(db, 'users', user.uid, 'tryoutDays', dateIso), cleanForFirestore(item, false));
       }
-      if (dateIso === logicalToday && todayLog.dayMode !== 'tryout_day') {
-        await persistDailyLog({
-          ...todayLog,
-          dayMode: 'tryout_day',
-          targetSoal: 0,
-        });
-      }
     },
-    [isCloud, user, logicalToday, todayLog, persistDailyLog]
+    [isCloud, user]
   );
 
   const removeTryoutDay = useCallback(
     async (dateIso: string) => {
-      const remainingSet = new Set(Object.keys(bundle.tryoutDays).filter((d) => d !== dateIso));
       setBundle((prev) => {
         const next = { ...prev.tryoutDays };
         delete next[dateIso];
@@ -889,50 +900,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (isCloud && user && db) {
         await deleteDoc(doc(db, 'users', user.uid, 'tryoutDays', dateIso));
       }
-      if (dateIso === logicalToday && todayLog.dayMode === 'tryout_day') {
-        const restoredMode = getDefaultDayMode(logicalToday, remainingSet);
-        const restoredTarget = bundle.profile.dayModeDefaults[restoredMode];
-        await persistDailyLog({
-          ...todayLog,
-          dayMode: restoredMode,
-          targetSoal: restoredTarget,
-          allClearUnlocked: restoredTarget > 0 && todayLog.completedSoal >= restoredTarget,
-        });
-      }
     },
-    [bundle.tryoutDays, bundle.profile.dayModeDefaults, isCloud, user, logicalToday, todayLog, persistDailyLog]
+    [isCloud, user]
+  );
+
+  const saveWebPushSubscription = useCallback(
+    async (sub: WebPushSubRecord) => {
+      const filtered = bundle.profile.webPushSubscriptions.filter((s) => s.endpoint !== sub.endpoint);
+      await updateProfile({ webPushSubscriptions: [...filtered, sub] });
+    },
+    [bundle.profile.webPushSubscriptions, updateProfile]
+  );
+
+  const removeWebPushSubscription = useCallback(
+    async (endpoint: string) => {
+      const filtered = bundle.profile.webPushSubscriptions.filter((s) => s.endpoint !== endpoint);
+      await updateProfile({ webPushSubscriptions: filtered });
+    },
+    [bundle.profile.webPushSubscriptions, updateProfile]
   );
 
   const exportBackupJson = useCallback(() => JSON.stringify(bundle, null, 2), [bundle]);
 
-  const importBackupJson = useCallback(
-    async (jsonText: string) => {
-      const parsed = JSON.parse(jsonText) as Partial<LocalBundle>;
-      if (!parsed || !parsed.profile) throw new Error('File backup tidak valid.');
-      const fresh = makeStarterBundle();
-      setBundle({
-        profile: { ...fresh.profile, ...parsed.profile },
-        dailyLogs: parsed.dailyLogs ?? fresh.dailyLogs,
-        drillSessions: parsed.drillSessions ?? [],
-        masteryLadders: parsed.masteryLadders ?? [],
-        books: parsed.books ?? [],
-        syllabus: parsed.syllabus && parsed.syllabus.length > 0 ? parsed.syllabus : fresh.syllabus,
-        tasks: parsed.tasks ?? [],
-        tryoutDays: parsed.tryoutDays ?? {},
-      });
-    },
-    []
-  );
+  const importBackupJson = useCallback(async (jsonText: string) => {
+    const parsed = JSON.parse(jsonText) as Partial<LocalBundleV2>;
+    if (!parsed || !parsed.profile) throw new Error('File backup V2 tidak valid.');
+    const fresh = makeFreshBundle();
+    setBundle({
+      profile: {
+        ...fresh.profile,
+        ...parsed.profile,
+        parentWhyAnchor: {
+          ...fresh.profile.parentWhyAnchor,
+          ...(parsed.profile.parentWhyAnchor ?? {}),
+        },
+      },
+      dailyProgress: parsed.dailyProgress ?? {},
+      quizSessions: parsed.quizSessions ?? [],
+      mistakes: parsed.mistakes ?? [],
+      weeklyPlans: parsed.weeklyPlans ?? {},
+      resources: parsed.resources ?? [],
+      tryoutDays: parsed.tryoutDays ?? {},
+    });
+  }, []);
 
   const resetAllLocalData = useCallback(async () => {
     await clearAllModuleFiles();
-    const fresh = makeStarterBundle();
+    const fresh = makeFreshBundle();
     setBundle(fresh);
     try {
-      localStorage.setItem(LOCAL_STORE_KEY, JSON.stringify(fresh));
-      localStorage.setItem(DUMMY_CLEANUP_FLAG, '1');
+      localStorage.setItem(LOCAL_STORE_V2_KEY, JSON.stringify(fresh));
     } catch {
-      // ignore storage errors
+      // ignore
     }
   }, []);
 
@@ -942,43 +961,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     authLoading,
     authError,
     usingLocalFallback,
+    driveAccessToken,
     signInGoogle,
+    connectGoogleDrive,
     signOutUser,
     continueLocalMode,
     getIdToken,
     logicalToday,
+    currentWeekId,
+    autoDayType,
     profile: bundle.profile,
-    todayLog,
-    dailyLogs: bundle.dailyLogs,
-    drillSessions: bundle.drillSessions,
-    masteryLadders: bundle.masteryLadders,
-    books: bundle.books,
-    syllabus: bundle.syllabus,
-    tasks: bundle.tasks,
+    todayProgress,
+    todayFocusSubtes: todayPlannedDay?.focusSubtes ?? [],
+    todayFocusNote: todayPlannedDay?.focusNote ?? '',
+    dailyProgress: bundle.dailyProgress,
+    quizSessions: bundle.quizSessions,
+    mistakes: bundle.mistakes,
+    weeklyPlans: bundle.weeklyPlans,
+    resources: bundle.resources,
     tryoutDays: bundle.tryoutDays,
     tryoutDateSet,
     updateProfile,
-    setDayMode,
-    logDrillSession,
-    startRewardTimer,
-    pauseRewardTimer,
-    toggleWorkout,
-    saveReading,
-    toggleTryoutChecklist,
-    toggleEvalChecklist,
-    saveMasteryLadder,
-    toggleLadderSundayReview,
-    deleteMasteryLadder,
-    addBook,
-    updateBook,
-    updateBookProgress,
-    deleteBook,
-    updateSyllabusTopic,
-    addTask,
-    toggleTask,
-    deleteTask,
+    saveQuizSession,
+    recordQuizAnswer,
+    overrideQuestionKey,
+    bypassCooldownOverdrive,
+    saveTryoutToday,
+    addManualMistake,
+    toggleMistakeReviewed,
+    incrementMistakeEscalated,
+    deleteMistake,
+    saveWeeklyPlan,
+    addResource,
+    updateResource,
+    deleteResource,
     addTryoutDay,
     removeTryoutDay,
+    saveWebPushSubscription,
+    removeWebPushSubscription,
     exportBackupJson,
     importBackupJson,
     resetAllLocalData,

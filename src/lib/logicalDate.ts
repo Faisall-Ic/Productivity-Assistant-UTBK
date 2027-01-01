@@ -1,4 +1,4 @@
-import type { DayMode } from '../types/models';
+import type { AutoDayType } from '../types/models';
 
 const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
 const DAY_NAMES_ID = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
@@ -7,9 +7,6 @@ const MONTH_NAMES_ID = [
   'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des',
 ];
 
-/**
- * Get current date/time shifted into Asia/Jakarta (UTC+7) components.
- */
 export function getWibParts(now: Date = new Date()) {
   const wib = new Date(now.getTime() + WIB_OFFSET_MS);
   return {
@@ -23,9 +20,8 @@ export function getWibParts(now: Date = new Date()) {
 }
 
 /**
- * Logical study date using 04:00 WIB boundary!
- * Studying between 00:00 and 03:59 WIB counts toward the PREVIOUS calendar day's quest,
- * so night-owl sessions (23:00 - 01:00) never lose progress at midnight.
+ * Logical study date using 04:00 WIB boundary so night-owl sessions (23:00-01:00)
+ * stay on the same study day and never reset at midnight.
  */
 export function getLogicalDate(now: Date = new Date()): string {
   const shifted = new Date(now.getTime() + WIB_OFFSET_MS - 4 * 60 * 60 * 1000);
@@ -45,6 +41,40 @@ export function formatIsoDate(dateObj: Date): string {
   const m = String(dateObj.getUTCMonth() + 1).padStart(2, '0');
   const d = String(dateObj.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function addDaysIso(iso: string, days: number): string {
+  const d = parseIsoDate(iso);
+  d.setUTCDate(d.getUTCDate() + days);
+  return formatIsoDate(d);
+}
+
+/**
+ * Week ID = ISO date of Monday for the Mon..Sun week containing `logicalDate`.
+ * Example: Sunday 2027-01-03 -> weekId is Monday 2026-12-28 (groups Mon..Sun together!).
+ */
+export function getWeekId(logicalDate: string): string {
+  const d = parseIsoDate(logicalDate);
+  const dow = d.getUTCDay(); // 0=Sun, 1=Mon..6=Sat
+  const offsetToMonday = dow === 0 ? -6 : 1 - dow;
+  d.setUTCDate(d.getUTCDate() + offsetToMonday);
+  return formatIsoDate(d);
+}
+
+/**
+ * Next week's Monday ISO (used on Sunday Evaluation when planning Mon..Sat ahead).
+ */
+export function getNextWeekId(logicalDate: string): string {
+  const currentMonday = getWeekId(logicalDate);
+  return addDaysIso(currentMonday, 7);
+}
+
+export function getUpcomingWeekDays(weekMondayIso: string): Array<{ dayName: string; dateIso: string }> {
+  const names = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+  return names.map((dayName, i) => ({
+    dayName,
+    dateIso: addDaysIso(weekMondayIso, i),
+  }));
 }
 
 export function daysBetween(fromIso: string, toIso: string): number {
@@ -69,44 +99,23 @@ export function formatShortDate(iso: string): string {
 }
 
 /**
- * Pick default DayMode for a given logical date based on Faisal's schedule:
- * - Sunday -> sunday_eval (0 new drill quota, focus evaluation)
- * - Dec 25..Jan 3 or Mar 1+ -> full_free (Nataru break / post-PKL)
- * - Saturday -> full_free (or Tryout Day if marked!)
- * - Mon / Wed (Jan-Feb PKL) -> pkl_bimbel (40 soal)
- * - Tue / Thu / Fri (Jan-Feb PKL) -> pkl_regular (50 soal)
+ * Auto-detect today's primary view without any manual Day Mode switcher!
+ * - Tryout date -> 'tryout'
+ * - Sunday -> 'sunday_eval'
+ * - Monday..Saturday -> 'drill'
  */
-export function getDefaultDayMode(logicalDate: string, tryoutDates: Set<string>): DayMode {
-  if (tryoutDates.has(logicalDate)) return 'tryout_day';
-  const d = parseIsoDate(logicalDate);
-  const dow = d.getUTCDay(); // 0=Sun, 1=Mon...6=Sat
+export function detectAutoDayType(logicalDate: string, tryoutDates: Set<string>): AutoDayType {
+  if (tryoutDates.has(logicalDate)) return 'tryout';
+  const dow = parseIsoDate(logicalDate).getUTCDay();
   if (dow === 0) return 'sunday_eval';
-  if (dow === 6) return 'full_free';
-  if (logicalDate >= '2026-12-25' && logicalDate <= '2027-01-03') return 'full_free';
-  if (logicalDate >= '2027-03-01') return 'full_free';
-  if (dow === 1 || dow === 3) return 'pkl_bimbel';
-  return 'pkl_regular';
+  return 'drill';
 }
 
-/**
- * Check if current WIB time has reached or passed the user's soft sleep cut-off
- * (e.g. cutoff "00:30" triggers between 00:30 and 03:59; cutoff "23:30" triggers 23:30..03:59).
- */
-export function isPastSleepCutoff(cutoffHm: string, now: Date = new Date()): boolean {
-  const { hour, minute } = getWibParts(now);
-  const [ch, cm] = cutoffHm.split(':').map(Number);
-  if (Number.isNaN(ch) || Number.isNaN(cm)) return false;
-
-  // Convert into "minutes since 04:00 WIB logical day start"
-  const toLogicalMins = (h: number, m: number) => ((h - 4 + 24) % 24) * 60 + m;
-  return toLogicalMins(hour, minute) >= toLogicalMins(ch, cm);
-}
-
-export function getActiveEnergyBlock(now: Date = new Date()): 'morning' | 'afternoon' | 'night' {
+export function getGreetingWib(now: Date = new Date()): string {
   const { hour } = getWibParts(now);
-  if (hour >= 4 && hour < 11) return 'morning';
-  if (hour >= 11 && hour < 18) return 'afternoon';
-  return 'night';
+  if (hour >= 4 && hour < 11) return '☀️ Semangat Pagi';
+  if (hour >= 11 && hour < 18) return '🌤️ Gas Produktif';
+  return '✨ Fokus Malam';
 }
 
 export function formatCountdown(totalSeconds: number): string {

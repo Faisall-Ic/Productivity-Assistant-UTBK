@@ -1,13 +1,11 @@
 import React from 'react';
 import {
-  BookOpen,
-  CalendarCheck,
-  CheckSquare,
   Cloud,
   CloudOff,
   Flame,
+  FolderOpen,
   Settings,
-  Sparkles,
+  Zap,
 } from 'lucide-react';
 import type { NavTab } from '../types/models';
 import { useApp } from '../context/AppContext';
@@ -23,19 +21,19 @@ const NAV_ITEMS: Array<{
   label: string;
   icon: React.ComponentType<{ size?: number; strokeWidth?: number }>;
 }> = [
-  { id: 'today', label: 'Today', icon: CalendarCheck },
-  { id: 'drill', label: 'Drill', icon: Sparkles },
-  { id: 'library', label: 'Library', icon: BookOpen },
-  { id: 'tasks', label: 'Tasks', icon: CheckSquare },
+  { id: 'home', label: 'Home', icon: Zap },
+  { id: 'bank', label: 'Bank Soal', icon: FolderOpen },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
 export const AppShell: React.FC<AppShellProps> = ({ activeTab, onSelectTab, children }) => {
-  const { mode, todayLog, profile } = useApp();
+  const { mode, autoDayType, todayProgress, profile } = useApp();
+  const target = todayProgress.targetSoal || profile.defaultDailyTarget;
   const pct =
-    todayLog.targetSoal > 0
-      ? Math.min(100, Math.round((todayLog.completedSoal / todayLog.targetSoal) * 100))
+    autoDayType === 'drill' && target > 0
+      ? Math.min(100, Math.round((todayProgress.completedSoal / target) * 100))
       : 100;
+  const isOverdrive = autoDayType === 'drill' && target > 0 && todayProgress.completedSoal > target;
 
   return (
     <div className="app-shell">
@@ -80,11 +78,21 @@ export const AppShell: React.FC<AppShellProps> = ({ activeTab, onSelectTab, chil
         </nav>
 
         <div className="pt-4 mt-4" style={{ borderTop: '0.5px solid var(--separator)' }}>
-          <div className="px-2.5 py-2 rounded-[12px]" style={{ background: 'var(--fill-2)' }}>
+          <div className="px-2.5 py-2.5 rounded-[12px]" style={{ background: 'var(--fill-2)' }}>
             <div className="flex items-center justify-between text-[0.75rem] font-medium">
-              <span style={{ color: 'var(--label-2)' }}>Progress Hari Ini</span>
-              <span>
-                {todayLog.completedSoal}/{todayLog.targetSoal}
+              <span style={{ color: 'var(--label-2)' }}>
+                {autoDayType === 'sunday_eval'
+                  ? 'Evaluasi Minggu'
+                  : autoDayType === 'tryout'
+                    ? 'Hari Tryout'
+                    : isOverdrive
+                      ? '🔥 Overdrive'
+                      : 'Drill Hari Ini'}
+              </span>
+              <span className="font-semibold tabular-nums">
+                {autoDayType === 'drill'
+                  ? `${todayProgress.completedSoal}/${target}`
+                  : `${todayProgress.completedSoal} soal`}
               </span>
             </div>
             <div className="h-1.5 rounded-full mt-1.5 overflow-hidden" style={{ background: 'var(--fill)' }}>
@@ -92,7 +100,11 @@ export const AppShell: React.FC<AppShellProps> = ({ activeTab, onSelectTab, chil
                 className="h-full rounded-full transition-all duration-300"
                 style={{
                   width: `${pct}%`,
-                  background: todayLog.allClearUnlocked ? 'var(--green)' : 'var(--accent)',
+                  background: isOverdrive
+                    ? 'var(--orange)'
+                    : todayProgress.completedSoal >= target && target > 0
+                      ? 'var(--green)'
+                      : 'var(--accent)',
                 }}
               />
             </div>
@@ -100,17 +112,21 @@ export const AppShell: React.FC<AppShellProps> = ({ activeTab, onSelectTab, chil
               className="flex items-center gap-1.5 text-[0.75rem] mt-2"
               style={{ color: 'var(--label-2)' }}
             >
-              {mode === 'cloud' ? <Cloud size={13} /> : <CloudOff size={13} />}
+              {mode === 'cloud' ? (
+                <Cloud size={13} style={{ color: 'var(--green-text)' }} />
+              ) : (
+                <CloudOff size={13} />
+              )}
               <span>{mode === 'cloud' ? 'Cloud Sync Aktif' : 'Mode Lokal (Offline Ready)'}</span>
             </div>
           </div>
         </div>
       </aside>
 
-      {/* Main Content Scroll Area */}
+      {/* Main Content Area */}
       <main className="app-main">{children}</main>
 
-      {/* Mobile Floating Liquid Glass Tab Bar (<900px, Apple HIG iOS style) */}
+      {/* Mobile Floating Liquid Glass Tab Bar (<900px — Lean 3 Tabs!) */}
       <nav className="app-tabbar apple-glass" aria-label="Navigasi bawah">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;

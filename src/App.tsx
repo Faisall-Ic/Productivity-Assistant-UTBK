@@ -1,18 +1,29 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { isFirebaseConfigured } from './lib/firebase';
 import { AppShell } from './components/AppShell';
 import { AuthGate } from './components/AuthGate';
-import { TodayView } from './views/TodayView';
-import { DrillView } from './views/DrillView';
-import { LibraryView } from './views/LibraryView';
-import { TasksView } from './views/TasksView';
+import { HomeView, type PendingResourceDrill } from './views/HomeView';
+import { BankSoalView } from './views/BankSoalView';
 import { SettingsView } from './views/SettingsView';
 import type { NavTab } from './types/models';
 
 const MainApp: React.FC = () => {
   const { user, authLoading, usingLocalFallback } = useApp();
-  const [activeTab, setActiveTab] = useState<NavTab>('today');
+  const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [autoMicroStart, setAutoMicroStart] = useState<boolean>(false);
+  const [pendingResourceDrill, setPendingResourceDrill] = useState<PendingResourceDrill | null>(null);
+
+  // Detect `/?quick=microstart` deep link from iPhone Web Push / Telegram Bot!
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('quick') === 'microstart') {
+      setActiveTab('home');
+      setAutoMicroStart(true);
+      // Clean URL without reloading
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, []);
 
   if (authLoading) {
     return (
@@ -30,10 +41,23 @@ const MainApp: React.FC = () => {
 
   return (
     <AppShell activeTab={activeTab} onSelectTab={setActiveTab}>
-      {activeTab === 'today' ? <TodayView onNavigate={setActiveTab} /> : null}
-      {activeTab === 'drill' ? <DrillView /> : null}
-      {activeTab === 'library' ? <LibraryView /> : null}
-      {activeTab === 'tasks' ? <TasksView /> : null}
+      {activeTab === 'home' ? (
+        <HomeView
+          onNavigate={setActiveTab}
+          autoMicroStart={autoMicroStart}
+          onConsumedMicroStart={() => setAutoMicroStart(false)}
+          pendingResourceDrill={pendingResourceDrill}
+          onConsumedResourceDrill={() => setPendingResourceDrill(null)}
+        />
+      ) : null}
+      {activeTab === 'bank' ? (
+        <BankSoalView
+          onStartResourceDrill={(req) => {
+            setPendingResourceDrill(req);
+            setActiveTab('home');
+          }}
+        />
+      ) : null}
       {activeTab === 'settings' ? <SettingsView /> : null}
     </AppShell>
   );

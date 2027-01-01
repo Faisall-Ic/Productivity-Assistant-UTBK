@@ -1,108 +1,208 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
+  CalendarDays,
   CheckCircle2,
   Cloud,
   CloudOff,
   Download,
+  Heart,
   KeyRound,
   Loader2,
   LogIn,
   LogOut,
+  Plus,
   RotateCcw,
   Save,
+  Send,
+  Smartphone,
   Sparkles,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { isFirebaseConfigured } from '../lib/firebase';
-import { checkAiConnection, getLocalGeminiKey, setLocalGeminiKey } from '../lib/aiClient';
+import {
+  checkAiConnection,
+  getLocalGeminiKey,
+  sendTestNotification,
+  setLocalGeminiKey,
+} from '../lib/aiClient';
+import {
+  isIosSafariNonStandalone,
+  subscribeWebPush,
+} from '../lib/webPushClient';
+import { formatIndonesianDate } from '../lib/logicalDate';
+import type { NudgeTone } from '../types/models';
 import { AppleSheet } from '../components/AppleSheet';
 
 export const SettingsView: React.FC = () => {
   const {
     mode,
     user,
+    logicalToday,
     profile,
+    todayProgress,
+    tryoutDays,
+    driveAccessToken,
     getIdToken,
     updateProfile,
     signInGoogle,
+    connectGoogleDrive,
     signOutUser,
+    addTryoutDay,
+    removeTryoutDay,
+    saveWebPushSubscription,
+    removeWebPushSubscription,
     exportBackupJson,
     importBackupJson,
     resetAllLocalData,
   } = useApp();
 
+  // Profile & Cooldown fields
   const [targetPtn, setTargetPtn] = useState(profile.targetPtn);
   const [targetScore, setTargetScore] = useState(profile.targetScore);
   const [targetFinishDate, setTargetFinishDate] = useState(profile.targetFinishDate);
   const [utbkDate, setUtbkDate] = useState(profile.utbkDate);
-  const [sleepCutoff, setSleepCutoff] = useState(profile.sleepCutoff);
+  const [defaultDailyTarget, setDefaultDailyTarget] = useState(profile.defaultDailyTarget);
+  const [cooldownMinutes, setCooldownMinutes] = useState(profile.cooldownMinutes);
+  const [activeHourStart, setActiveHourStart] = useState(profile.activeHourStart);
+  const [activeHourEnd, setActiveHourEnd] = useState(profile.activeHourEnd);
 
-  const [minsPerSoal, setMinsPerSoal] = useState(profile.rewardMinutesPerSoal);
-  const [milestoneSoal, setMilestoneSoal] = useState(profile.milestoneSoal);
-  const [milestoneBonus, setMilestoneBonus] = useState(profile.milestoneBonusMinutes);
-  const [workoutBonus, setWorkoutBonus] = useState(profile.workoutBonusMinutes);
-  const [readingBonus, setReadingBonus] = useState(profile.readingBonusMinutes);
+  // Personal Parent "Why" Anchor
+  const [anchorHeadline, setAnchorHeadline] = useState(profile.parentWhyAnchor.headline);
+  const [anchorReasonsText, setAnchorReasonsText] = useState(
+    profile.parentWhyAnchor.reasons.join('\n')
+  );
+  const [anchorTone, setAnchorTone] = useState<NudgeTone>(profile.parentWhyAnchor.tone);
 
-  const [quotaBimbel, setQuotaBimbel] = useState(profile.dayModeDefaults.pkl_bimbel);
-  const [quotaRegular, setQuotaRegular] = useState(profile.dayModeDefaults.pkl_regular);
-  const [quotaFree, setQuotaFree] = useState(profile.dayModeDefaults.full_free);
-  const [quotaLow, setQuotaLow] = useState(profile.dayModeDefaults.low_energy);
-
+  // Telegram & Local AI
+  const [telegramChatId, setTelegramChatId] = useState(profile.telegramChatId);
   const [localGeminiKey, setLocalGeminiKeyInput] = useState(() => getLocalGeminiKey());
+
+  // Tryout date quick-add
+  const [toDate, setToDate] = useState(logicalToday);
+  const [toLabel, setToLabel] = useState('Tryout SNBT');
+
+  // Interactive statuses
   const [savedNotice, setSavedNotice] = useState(false);
-
-  // Live AI connection check
-  const [aiStatus, setAiStatus] = useState<{ ok: boolean; message: string } | null>(null);
+  const [pushLoading, setPushLoading] = useState(false);
+  const [pushStatus, setPushStatus] = useState<string | null>(null);
+  const [notifyTestLoading, setNotifyTestLoading] = useState(false);
+  const [notifyTestFeedback, setNotifyTestFeedback] = useState<string | null>(null);
   const [aiChecking, setAiChecking] = useState(false);
-
-  // Import / Reset state
-  const importInputRef = useRef<HTMLInputElement>(null);
+  const [aiStatus, setAiStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [backupFeedback, setBackupFeedback] = useState<string | null>(null);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
 
-  // Keep form inputs in sync whenever profile changes (import / reset / cloud sync)
+  const importInputRef = useRef<HTMLInputElement>(null);
+
   useEffect(() => {
     setTargetPtn(profile.targetPtn);
     setTargetScore(profile.targetScore);
     setTargetFinishDate(profile.targetFinishDate);
     setUtbkDate(profile.utbkDate);
-    setSleepCutoff(profile.sleepCutoff);
-    setMinsPerSoal(profile.rewardMinutesPerSoal);
-    setMilestoneSoal(profile.milestoneSoal);
-    setMilestoneBonus(profile.milestoneBonusMinutes);
-    setWorkoutBonus(profile.workoutBonusMinutes);
-    setReadingBonus(profile.readingBonusMinutes);
-    setQuotaBimbel(profile.dayModeDefaults.pkl_bimbel);
-    setQuotaRegular(profile.dayModeDefaults.pkl_regular);
-    setQuotaFree(profile.dayModeDefaults.full_free);
-    setQuotaLow(profile.dayModeDefaults.low_energy);
+    setDefaultDailyTarget(profile.defaultDailyTarget);
+    setCooldownMinutes(profile.cooldownMinutes);
+    setActiveHourStart(profile.activeHourStart);
+    setActiveHourEnd(profile.activeHourEnd);
+    setAnchorHeadline(profile.parentWhyAnchor.headline);
+    setAnchorReasonsText(profile.parentWhyAnchor.reasons.join('\n'));
+    setAnchorTone(profile.parentWhyAnchor.tone);
+    setTelegramChatId(profile.telegramChatId);
   }, [profile]);
+
+  const sortedTryouts = useMemo(
+    () => Object.values(tryoutDays).sort((a, b) => a.date.localeCompare(b.date)),
+    [tryoutDays]
+  );
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const reasons = anchorReasonsText
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 8);
+
     await updateProfile({
       targetPtn: targetPtn.trim() || 'PTN Impian 2027',
       targetScore: Math.max(400, Math.min(1000, targetScore)),
       targetFinishDate,
       utbkDate,
-      sleepCutoff,
-      rewardMinutesPerSoal: Math.max(1, Math.min(15, minsPerSoal)),
-      milestoneSoal: Math.max(5, Math.min(100, milestoneSoal)),
-      milestoneBonusMinutes: Math.max(0, Math.min(180, milestoneBonus)),
-      workoutBonusMinutes: Math.max(0, Math.min(60, workoutBonus)),
-      readingBonusMinutes: Math.max(0, Math.min(60, readingBonus)),
-      dayModeDefaults: {
-        ...profile.dayModeDefaults,
-        pkl_bimbel: Math.max(10, quotaBimbel),
-        pkl_regular: Math.max(10, quotaRegular),
-        full_free: Math.max(10, quotaFree),
-        low_energy: Math.max(5, quotaLow),
+      defaultDailyTarget: Math.max(10, Math.min(200, defaultDailyTarget)),
+      cooldownMinutes: Math.max(15, Math.min(480, cooldownMinutes)),
+      activeHourStart: Math.max(0, Math.min(23, activeHourStart)),
+      activeHourEnd: Math.max(0, Math.min(23, activeHourEnd)),
+      telegramChatId: telegramChatId.trim(),
+      parentWhyAnchor: {
+        headline: anchorHeadline.trim() || 'Bikin orang tua tersenyum bangga pas pengumuman SNBT 2027.',
+        reasons: reasons.length > 0 ? reasons : profile.parentWhyAnchor.reasons,
+        tone: anchorTone,
       },
     });
     setLocalGeminiKey(localGeminiKey);
     setSavedNotice(true);
     window.setTimeout(() => setSavedNotice(false), 2500);
+  };
+
+  const handleEnableWebPush = async () => {
+    setPushLoading(true);
+    setPushStatus(null);
+    try {
+      const sub = await subscribeWebPush();
+      await saveWebPushSubscription(sub);
+      setPushStatus(`✓ Notifikasi Web Push aktif di perangkat "${sub.deviceLabel}"!`);
+    } catch (err) {
+      setPushStatus(err instanceof Error ? err.message : 'Gagal mengaktifkan Web Push.');
+    } finally {
+      setPushLoading(false);
+    }
+  };
+
+  const handleSendTestNotify = async () => {
+    setNotifyTestLoading(true);
+    setNotifyTestFeedback(null);
+    try {
+      const token = await getIdToken();
+      const res = await sendTestNotification(
+        {
+          telegramChatId: telegramChatId.trim(),
+          webPushSubscriptions: profile.webPushSubscriptions,
+          todayCount: todayProgress.completedSoal,
+          targetCount: todayProgress.targetSoal || defaultDailyTarget,
+          utbkDate,
+          anchorHeadline,
+          anchorReasons: anchorReasonsText
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean),
+          tone: anchorTone,
+        },
+        token
+      );
+      const parts: string[] = [];
+      if (res.telegram.attempted) {
+        parts.push(
+          res.telegram.ok
+            ? 'Telegram: ✓ Terkirim'
+            : `Telegram: ✗ ${res.telegram.error || 'Gagal'}`
+        );
+      }
+      if (res.webPush.attempted > 0) {
+        parts.push(
+          `iPhone/Web Push: ${res.webPush.delivered}/${res.webPush.attempted} terkirim`
+        );
+      }
+      if (parts.length === 0) {
+        parts.push('Belum ada Telegram Chat ID atau Web Push device terdaftar.');
+      }
+      setNotifyTestFeedback(`${parts.join(' · ')} — Preview: "${res.preview.pushTitle}: ${res.preview.pushBody}"`);
+    } catch (err) {
+      setNotifyTestFeedback(err instanceof Error ? err.message : 'Gagal mengirim tes notifikasi.');
+    } finally {
+      setNotifyTestLoading(false);
+    }
   };
 
   const handleTestAi = async () => {
@@ -123,7 +223,7 @@ export const SettingsView: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `faisal-productivity-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `faisal-utbk-v2-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
     setBackupFeedback('Backup JSON berhasil diunduh.');
@@ -148,8 +248,6 @@ export const SettingsView: React.FC = () => {
     setBackupFeedback('Semua data lokal & file PDF berhasil di-reset bersih ke 0.');
   };
 
-  const preview20SoalMins = milestoneSoal * minsPerSoal + milestoneBonus;
-
   return (
     <>
       <form onSubmit={handleSave} className="space-y-6">
@@ -157,7 +255,7 @@ export const SettingsView: React.FC = () => {
           <div>
             <h1 className="text-[1.75rem] font-bold tracking-tight m-0">Settings</h1>
             <p className="text-[0.875rem] m-0 mt-0.5" style={{ color: 'var(--label-2)' }}>
-              Kustomisasi target UTBK, rate reward hiburan, dan jam cut-off begadang
+              Cloud Sync, Jangkar Orang Tua, Notifikasi iPhone + Telegram, &amp; Jadwal Tryout
             </p>
           </div>
           <button type="submit" className="apple-btn apple-btn--prominent !px-4 shrink-0">
@@ -166,9 +264,9 @@ export const SettingsView: React.FC = () => {
           </button>
         </header>
 
-        {/* Account & Sync Status */}
+        {/* 1. CLOUD SYNC & GOOGLE DRIVE 5 TB */}
         <section>
-          <div className="apple-section-label">Sinkronisasi Cloud (iPhone ↔ Laptop)</div>
+          <div className="apple-section-label">Akun Google (Cloud Sync &amp; Drive 5 TB)</div>
           <div className="apple-list">
             <div className="apple-list-row">
               <div className="flex items-center gap-3 min-w-0">
@@ -179,25 +277,45 @@ export const SettingsView: React.FC = () => {
                 )}
                 <div className="min-w-0">
                   <div className="font-semibold text-[0.9375rem]">
-                    {mode === 'cloud' ? `Tersambung: ${user?.email}` : 'Mode Lokal (Perangkat Ini)'}
+                    {mode === 'cloud'
+                      ? `${user?.email} ${driveAccessToken ? '· Drive 5 TB Aktif' : ''}`
+                      : 'Mode Lokal (Belum Konek Firebase)'}
                   </div>
                   <div className="text-[0.8125rem]" style={{ color: 'var(--label-2)' }}>
                     {mode === 'cloud'
-                      ? 'Firestore Spark Real-Time Sync aktif.'
+                      ? 'Firestore Spark & sinkronisasi iPhone ↔ Laptop aktif.'
                       : isFirebaseConfigured
-                        ? 'Login Google untuk sinkronisasi otomatis ke iPhone.'
-                        : 'Data tersimpan lokal di browser ini. Hubungkan Firebase Spark nanti jika ingin sync otomatis iPhone ↔ Laptop.'}
+                        ? 'Masuk dengan faisalworkwithai@gmail.com untuk sinkronisasi + Drive 5 TB.'
+                        : 'Tambahkan env VITE_FIREBASE_* di Vercel untuk mengaktifkan sinkronisasi cloud & notifikasi tiap jam.'}
                   </div>
                 </div>
               </div>
               {isFirebaseConfigured ? (
                 mode === 'cloud' ? (
-                  <button type="button" onClick={signOutUser} className="apple-btn apple-btn--tinted !min-h-[36px] !px-3 shrink-0">
-                    <LogOut size={15} />
-                    <span>Keluar</span>
-                  </button>
+                  <div className="flex gap-2 shrink-0">
+                    {!driveAccessToken ? (
+                      <button
+                        type="button"
+                        onClick={connectGoogleDrive}
+                        className="apple-btn apple-btn--prominent !min-h-[36px] !px-3 !text-[0.8125rem]"
+                      >
+                        Konek Drive
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={signOutUser}
+                      className="apple-btn apple-btn--tinted !min-h-[36px] !px-3"
+                    >
+                      <LogOut size={15} />
+                    </button>
+                  </div>
                 ) : (
-                  <button type="button" onClick={signInGoogle} className="apple-btn apple-btn--prominent !min-h-[36px] !px-3 shrink-0">
+                  <button
+                    type="button"
+                    onClick={signInGoogle}
+                    className="apple-btn apple-btn--prominent !min-h-[36px] !px-3 shrink-0"
+                  >
                     <LogIn size={15} />
                     <span>Masuk</span>
                   </button>
@@ -207,17 +325,323 @@ export const SettingsView: React.FC = () => {
           </div>
         </section>
 
-        {/* Gemini AI Connection & Optional Local Key */}
+        {/* 2. PERSONAL "WHY" ANCHOR (ORANG TUA & PTN) */}
         <section>
-          <div className="apple-section-label">🔑 Gemini API Key &amp; Koneksi AI</div>
-          <div className="apple-card space-y-3">
-            <div className="flex items-start gap-2 text-[0.875rem]" style={{ color: 'var(--label-2)' }}>
-              <KeyRound size={16} className="shrink-0 mt-0.5" style={{ color: 'var(--accent-text)' }} />
+          <div className="apple-section-label">❤️ Jangkar Hati (Dipakai Bot Saat Menegur &amp; Menyadarkanmu)</div>
+          <div className="apple-card space-y-3.5">
+            <div className="flex items-start gap-2 text-[0.8125rem]" style={{ color: 'var(--label-2)' }}>
+              <Heart size={16} className="shrink-0 mt-0.5" style={{ color: 'var(--red)' }} />
               <span>
-                Saat dibuka di <strong>Vercel</strong>, AI otomatis memakai <code>GEMINI_API_KEY</code> dari server (tidak perlu isi ulang di HP). Kolom di bawah hanya opsional untuk tes lokal tanpa server.
+                Tulis tujuan aslimu dengan jujur. Saat kamu idle/kosong berjam-jam, AI akan meramu teguran memakai kalimatmu sendiri + angka soal aslimu hari itu (tidak pernah klise!).
               </span>
             </div>
 
+            <div>
+              <label htmlFor="why-head" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
+                Kalimat Utama (Orang Tua &amp; PTN)
+              </label>
+              <input
+                id="why-head"
+                type="text"
+                value={anchorHeadline}
+                onChange={(e) => setAnchorHeadline(e.target.value)}
+                className="apple-field font-medium"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="why-list" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
+                Alasan Pribadi (1 baris = 1 alasan)
+              </label>
+              <textarea
+                id="why-list"
+                rows={4}
+                value={anchorReasonsText}
+                onChange={(e) => setAnchorReasonsText(e.target.value)}
+                className="apple-field !py-2.5 text-[0.875rem]"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="why-tone" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
+                Gaya Teguran Notifikasi
+              </label>
+              <select
+                id="why-tone"
+                value={anchorTone}
+                onChange={(e) => setAnchorTone(e.target.value as NudgeTone)}
+                className="apple-field"
+              >
+                <option value="balanced">Campuran — Tegas Realistis + Menyentuh Hati Orang Tua</option>
+                <option value="strict">Keras &amp; Strict — Tegur Langsung Tanpa Basa-Basi</option>
+                <option value="heartfelt">Menyentuh Hati — Hangat, Jujur, &amp; Mengingatkan Ortu</option>
+              </select>
+            </div>
+          </div>
+        </section>
+
+        {/* 3. SMART HOURLY NOTIFICATIONS (iPHONE WEB PUSH + TELEGRAM BOT) */}
+        <section>
+          <div className="apple-section-label">🔔 Notifikasi Tiap Jam (iPhone Web Push + Telegram Bot)</div>
+          <div className="apple-card space-y-4">
+            {/* iPhone Web Push */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-semibold text-[0.9375rem]">
+                  <Smartphone size={17} style={{ color: 'var(--accent)' }} />
+                  <span>iPhone / Browser Web Push ({profile.webPushSubscriptions.length} perangkat)</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={pushLoading}
+                  onClick={handleEnableWebPush}
+                  className="apple-btn apple-btn--tinted !min-h-[36px] !px-3.5 !text-[0.8125rem]"
+                >
+                  {pushLoading ? <Loader2 size={14} className="animate-spin" /> : <Bell size={14} />}
+                  <span>Aktifkan di Perangkat Ini</span>
+                </button>
+              </div>
+              {isIosSafariNonStandalone() ? (
+                <p className="text-[0.75rem] m-0" style={{ color: 'var(--orange-text)' }}>
+                  Tip iPhone: ketuk tombol <strong>Share → Add to Home Screen</strong> di Safari dulu, lalu buka ikon <strong>Faisal UTBK</strong> dari layar utama agar Web Push iOS muncul di Lock Screen!
+                </p>
+              ) : null}
+              {pushStatus ? (
+                <p className="text-[0.8125rem] font-medium m-0" style={{ color: 'var(--accent-text)' }}>
+                  {pushStatus}
+                </p>
+              ) : null}
+              {profile.webPushSubscriptions.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {profile.webPushSubscriptions.map((sub) => (
+                    <span
+                      key={sub.endpoint}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[0.75rem] font-semibold"
+                      style={{ background: '#e7f9ec', color: 'var(--green-text)' }}
+                    >
+                      <span>{sub.deviceLabel}</span>
+                      <button
+                        type="button"
+                        onClick={() => removeWebPushSubscription(sub.endpoint)}
+                        className="border-0 bg-transparent p-0 cursor-pointer"
+                        style={{ color: 'var(--red-text)' }}
+                        aria-label="Hapus perangkat push"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+
+            <div style={{ borderTop: '0.5px solid var(--separator)' }} className="pt-3.5 space-y-2.5">
+              <div className="flex items-center gap-2 font-semibold text-[0.9375rem]">
+                <Send size={16} style={{ color: 'var(--accent)' }} />
+                <span>Telegram Bot Accountability (Bisa Balas /kosong &amp; /status!)</span>
+              </div>
+              <div className="min-w-0">
+                <label htmlFor="tg-chat" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
+                  Telegram Chat ID (ketik <code>/start</code> ke bot kamu untuk dapat angkanya)
+                </label>
+                <input
+                  id="tg-chat"
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="mis. 123456789"
+                  value={telegramChatId}
+                  onChange={(e) => setTelegramChatId(e.target.value)}
+                  className="apple-field font-semibold"
+                />
+              </div>
+
+              <button
+                type="button"
+                disabled={notifyTestLoading}
+                onClick={handleSendTestNotify}
+                className="apple-btn apple-btn--tinted w-full"
+              >
+                {notifyTestLoading ? <Loader2 size={16} className="animate-spin" /> : <Bell size={16} />}
+                <span>Kirim Tes Notif ke iPhone &amp; Telegram Sekarang</span>
+              </button>
+
+              {notifyTestFeedback ? (
+                <div
+                  className="rounded-[12px] p-3 text-[0.8125rem]"
+                  style={{ background: '#f1f6ff', color: 'var(--accent-text)' }}
+                >
+                  {notifyTestFeedback}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </section>
+
+        {/* 4. TARGET HARIAN, COOLDOWN & JAM AKTIF */}
+        <section>
+          <div className="apple-section-label">Target Harian, Cooldown &amp; Jam Cek Tiap Jam</div>
+          <div className="apple-card space-y-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="min-w-0">
+                <label htmlFor="st-ptn" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
+                  Target PTN &amp; Jurusan
+                </label>
+                <input
+                  id="st-ptn"
+                  type="text"
+                  value={targetPtn}
+                  onChange={(e) => setTargetPtn(e.target.value)}
+                  className="apple-field"
+                />
+              </div>
+              <div className="min-w-0">
+                <label htmlFor="st-utbk" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
+                  Tanggal UTBK
+                </label>
+                <input
+                  id="st-utbk"
+                  type="date"
+                  value={utbkDate}
+                  onChange={(e) => setUtbkDate(e.target.value)}
+                  className="apple-field"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="min-w-0">
+                <label htmlFor="st-tgt" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
+                  Target Soal/Hari
+                </label>
+                <input
+                  id="st-tgt"
+                  type="number"
+                  min={10}
+                  max={200}
+                  value={defaultDailyTarget}
+                  onChange={(e) => setDefaultDailyTarget(Number(e.target.value) || 50)}
+                  className="apple-field text-center font-semibold"
+                />
+              </div>
+              <div className="min-w-0">
+                <label htmlFor="st-cd" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
+                  Cooldown (Mnt)
+                </label>
+                <input
+                  id="st-cd"
+                  type="number"
+                  min={15}
+                  max={480}
+                  value={cooldownMinutes}
+                  onChange={(e) => setCooldownMinutes(Number(e.target.value) || 120)}
+                  className="apple-field text-center font-semibold"
+                />
+              </div>
+              <div className="min-w-0">
+                <label htmlFor="st-h1" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
+                  Cek Mulai (WIB)
+                </label>
+                <input
+                  id="st-h1"
+                  type="number"
+                  min={0}
+                  max={23}
+                  value={activeHourStart}
+                  onChange={(e) => setActiveHourStart(Number(e.target.value) || 6)}
+                  className="apple-field text-center font-semibold"
+                />
+              </div>
+              <div className="min-w-0">
+                <label htmlFor="st-h2" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
+                  Cek Selesai (WIB)
+                </label>
+                <input
+                  id="st-h2"
+                  type="number"
+                  min={0}
+                  max={23}
+                  value={activeHourEnd}
+                  onChange={(e) => setActiveHourEnd(Number(e.target.value) || 23)}
+                  className="apple-field text-center font-semibold"
+                />
+              </div>
+            </div>
+            <p className="text-[0.8125rem] m-0" style={{ color: 'var(--label-2)' }}>
+              Reset hari logis jam <strong>04:00 WIB</strong>. Cooldown default <strong>120 menit (2 jam)</strong> setelah target soal lunas, selalu bisa ditembus dengan tombol <strong>Lanjut Gas (Overdrive)</strong>.
+            </p>
+          </div>
+        </section>
+
+        {/* 5. JADWAL TRYOUT (AUTO-SWITCH HOME KE MODE TRYOUT) */}
+        <section>
+          <div className="apple-section-label">📅 Jadwal Tryout (Home Otomatis Berubah di Tanggal Ini)</div>
+          <div className="apple-card space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <input
+                type="date"
+                value={toDate}
+                onChange={(e) => setToDate(e.target.value)}
+                className="apple-field"
+              />
+              <input
+                type="text"
+                placeholder="Nama TO (mis. TO ALTO #2)"
+                value={toLabel}
+                onChange={(e) => setToLabel(e.target.value)}
+                className="apple-field"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (toDate) void addTryoutDay(toDate, toLabel);
+                }}
+                className="apple-btn apple-btn--tinted"
+              >
+                <Plus size={16} />
+                <span>Tandai Tryout</span>
+              </button>
+            </div>
+
+            {sortedTryouts.length > 0 ? (
+              <div className="apple-list" style={{ background: 'var(--fill-2)' }}>
+                {sortedTryouts.map((to) => (
+                  <div key={to.date} className="apple-list-row">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <CalendarDays size={16} style={{ color: 'var(--orange)' }} className="shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[0.875rem] truncate">{to.label}</div>
+                        <div className="text-[0.75rem]" style={{ color: 'var(--label-2)' }}>
+                          {formatIndonesianDate(to.date)}
+                          {to.score ? ` · Skor: ${to.score}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removeTryoutDay(to.date)}
+                      aria-label={`Hapus Tryout ${to.date}`}
+                      className="border-0 bg-transparent p-1.5 cursor-pointer"
+                      style={{ color: 'var(--label-2)' }}
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        </section>
+
+        {/* 6. KONEKSI AI (VERCEL / LOKAL) */}
+        <section>
+          <div className="apple-section-label">🔑 Koneksi Gemini AI</div>
+          <div className="apple-card space-y-3">
+            <div className="flex items-start gap-2 text-[0.8125rem]" style={{ color: 'var(--label-2)' }}>
+              <KeyRound size={15} className="shrink-0 mt-0.5" style={{ color: 'var(--accent-text)' }} />
+              <span>
+                Di Vercel live, AI otomatis memakai <code>GEMINI_API_KEY</code> server. Kolom di bawah hanya opsional untuk tes lokal tanpa server.
+              </span>
+            </div>
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 type="password"
@@ -237,280 +661,54 @@ export const SettingsView: React.FC = () => {
                 <span>Tes Koneksi AI</span>
               </button>
             </div>
-
             {aiStatus ? (
               <div
                 className="rounded-[12px] p-3 text-[0.8125rem] font-medium flex items-start gap-2"
                 style={{
-                  background: aiStatus.ok ? 'rgba(52,199,89,0.14)' : 'rgba(255,59,48,0.12)',
+                  background: aiStatus.ok ? '#e7f9ec' : '#ffeceb',
                   color: aiStatus.ok ? 'var(--green-text)' : 'var(--red-text)',
                 }}
               >
                 {aiStatus.ok ? <CheckCircle2 size={16} className="shrink-0 mt-0.5" /> : null}
                 <span>{aiStatus.message}</span>
               </div>
-            ) : localGeminiKey.trim() ? (
-              <div className="text-[0.8125rem] font-semibold" style={{ color: 'var(--green-text)' }}>
-                ✓ Gemini API Key lokal tersimpan.
-              </div>
             ) : null}
           </div>
         </section>
 
-        {/* Target UTBK & Pola Begadang */}
-        <section>
-          <div className="apple-section-label">Target UTBK &amp; Jam Tidur</div>
-          <div className="apple-card space-y-3.5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="min-w-0">
-                <label htmlFor="st-ptn" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
-                  Target PTN &amp; Jurusan
-                </label>
-                <input
-                  id="st-ptn"
-                  type="text"
-                  value={targetPtn}
-                  onChange={(e) => setTargetPtn(e.target.value)}
-                  className="apple-field"
-                />
-              </div>
-              <div className="min-w-0">
-                <label htmlFor="st-score" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
-                  Target Skor UTBK
-                </label>
-                <input
-                  id="st-score"
-                  type="number"
-                  inputMode="numeric"
-                  value={targetScore}
-                  onChange={(e) => setTargetScore(Number(e.target.value) || 700)}
-                  className="apple-field font-semibold"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="min-w-0">
-                <label htmlFor="st-feb" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
-                  Target Tamat Buku/Materi
-                </label>
-                <input
-                  id="st-feb"
-                  type="date"
-                  value={targetFinishDate}
-                  onChange={(e) => setTargetFinishDate(e.target.value)}
-                  className="apple-field"
-                />
-              </div>
-              <div className="min-w-0">
-                <label htmlFor="st-utbk" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
-                  Tanggal Perkiraan UTBK
-                </label>
-                <input
-                  id="st-utbk"
-                  type="date"
-                  value={utbkDate}
-                  onChange={(e) => setUtbkDate(e.target.value)}
-                  className="apple-field"
-                />
-              </div>
-              <div className="min-w-0">
-                <label htmlFor="st-sleep" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
-                  Soft Cut-Off Begadang (WIB)
-                </label>
-                <input
-                  id="st-sleep"
-                  type="time"
-                  value={sleepCutoff}
-                  onChange={(e) => setSleepCutoff(e.target.value)}
-                  className="apple-field font-semibold"
-                />
-              </div>
-            </div>
-            <p className="text-[0.8125rem] m-0" style={{ color: 'var(--label-2)' }}>
-              Hari logis otomatis berganti jam <strong>04:00 WIB</strong>, sehingga belajar jam 23:00–01:00 tetap dihitung pada hari yang sama.
-            </p>
-          </div>
-        </section>
-
-        {/* Reward Economy Rates */}
-        <section>
-          <div className="apple-section-label">Ekonomi Reward Hiburan</div>
-          <div className="apple-card space-y-3.5">
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-              <div className="min-w-0">
-                <label htmlFor="rw-soal" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
-                  Menit / 1 Soal
-                </label>
-                <input
-                  id="rw-soal"
-                  type="number"
-                  step="0.5"
-                  min={1}
-                  max={15}
-                  value={minsPerSoal}
-                  onChange={(e) => setMinsPerSoal(Number(e.target.value) || 3)}
-                  className="apple-field font-semibold"
-                />
-              </div>
-              <div className="min-w-0">
-                <label htmlFor="rw-ms" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
-                  Milestone (Soal)
-                </label>
-                <input
-                  id="rw-ms"
-                  type="number"
-                  min={5}
-                  max={100}
-                  value={milestoneSoal}
-                  onChange={(e) => setMilestoneSoal(Number(e.target.value) || 20)}
-                  className="apple-field font-semibold"
-                />
-              </div>
-              <div className="min-w-0">
-                <label htmlFor="rw-mb" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
-                  Bonus Milestone (Mnt)
-                </label>
-                <input
-                  id="rw-mb"
-                  type="number"
-                  min={0}
-                  max={180}
-                  value={milestoneBonus}
-                  onChange={(e) => setMilestoneBonus(Number(e.target.value) || 0)}
-                  className="apple-field font-semibold"
-                />
-              </div>
-              <div className="min-w-0">
-                <label htmlFor="rw-wo" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
-                  Bonus Workout (Mnt)
-                </label>
-                <input
-                  id="rw-wo"
-                  type="number"
-                  min={0}
-                  max={60}
-                  value={workoutBonus}
-                  onChange={(e) => setWorkoutBonus(Number(e.target.value) || 0)}
-                  className="apple-field font-semibold"
-                />
-              </div>
-              <div className="min-w-0">
-                <label htmlFor="rw-rd" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
-                  Bonus Baca Buku (Mnt)
-                </label>
-                <input
-                  id="rw-rd"
-                  type="number"
-                  min={0}
-                  max={60}
-                  value={readingBonus}
-                  onChange={(e) => setReadingBonus(Number(e.target.value) || 0)}
-                  className="apple-field font-semibold"
-                />
-              </div>
-            </div>
-            <div className="rounded-[12px] p-3 text-[0.875rem]" style={{ background: 'var(--fill-2)' }}>
-              Simulasi saat ini: menyelesaikan <strong>{milestoneSoal} soal pagi</strong> langsung membuka{' '}
-              <strong>{preview20SoalMins} menit</strong> ({(preview20SoalMins / 60).toFixed(1)} jam) hiburan! (Ubah Bonus Milestone ke <strong>60 mnt</strong> jika ingin tepat 2 jam.)
-            </div>
-          </div>
-        </section>
-
-        {/* Default Day-Mode Quotas */}
-        <section>
-          <div className="apple-section-label">Kuota Default per Day Mode</div>
-          <div className="apple-card grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="min-w-0">
-              <label htmlFor="q-bm" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
-                PKL + Bimbel
-              </label>
-              <input
-                id="q-bm"
-                type="number"
-                value={quotaBimbel}
-                onChange={(e) => setQuotaBimbel(Number(e.target.value) || 40)}
-                className="apple-field font-semibold text-center"
-              />
-            </div>
-            <div className="min-w-0">
-              <label htmlFor="q-rg" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
-                PKL 9-to-5
-              </label>
-              <input
-                id="q-rg"
-                type="number"
-                value={quotaRegular}
-                onChange={(e) => setQuotaRegular(Number(e.target.value) || 50)}
-                className="apple-field font-semibold text-center"
-              />
-            </div>
-            <div className="min-w-0">
-              <label htmlFor="q-fr" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
-                Full Free / Libur
-              </label>
-              <input
-                id="q-fr"
-                type="number"
-                value={quotaFree}
-                onChange={(e) => setQuotaFree(Number(e.target.value) || 60)}
-                className="apple-field font-semibold text-center"
-              />
-            </div>
-            <div className="min-w-0">
-              <label htmlFor="q-lw" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>
-                Low-Energy
-              </label>
-              <input
-                id="q-lw"
-                type="number"
-                value={quotaLow}
-                onChange={(e) => setQuotaLow(Number(e.target.value) || 25)}
-                className="apple-field font-semibold text-center"
-              />
-            </div>
-          </div>
-        </section>
-
-        {/* Backup Export / Import / Reset */}
+        {/* 7. DATA & BACKUP */}
         <section>
           <div className="apple-section-label">Data &amp; Backup</div>
           <div className="apple-list">
-            <button
-              type="button"
-              onClick={handleDownloadBackup}
-              className="apple-list-row cursor-pointer"
-            >
+            <button type="button" onClick={handleDownloadBackup} className="apple-list-row cursor-pointer">
               <div className="flex items-center gap-3">
-                <Download size={19} style={{ color: 'var(--accent-text)' }} />
+                <Download size={18} style={{ color: 'var(--accent-text)' }} />
                 <span className="font-medium">Ekspor Seluruh Data sebagai JSON</span>
               </div>
               <span className="text-[0.875rem] font-medium" style={{ color: 'var(--accent-text)' }}>
                 Unduh
               </span>
             </button>
-
             <button
               type="button"
               onClick={() => importInputRef.current?.click()}
               className="apple-list-row cursor-pointer"
             >
               <div className="flex items-center gap-3">
-                <Upload size={19} style={{ color: 'var(--accent-text)' }} />
+                <Upload size={18} style={{ color: 'var(--accent-text)' }} />
                 <span className="font-medium">Impor / Pulihkan Backup JSON</span>
               </div>
               <span className="text-[0.875rem] font-medium" style={{ color: 'var(--accent-text)' }}>
                 Pilih File
               </span>
             </button>
-
             <button
               type="button"
               onClick={() => setResetConfirmOpen(true)}
               className="apple-list-row cursor-pointer"
             >
               <div className="flex items-center gap-3">
-                <RotateCcw size={19} style={{ color: 'var(--red-text)' }} />
+                <RotateCcw size={18} style={{ color: 'var(--red-text)' }} />
                 <span className="font-medium" style={{ color: 'var(--red-text)' }}>
                   Reset Semua Data Lokal ke 0 (Bersih)
                 </span>
@@ -535,34 +733,28 @@ export const SettingsView: React.FC = () => {
         </section>
       </form>
 
-      {/* Safe Confirmation Modal for Destructive Reset */}
       <AppleSheet
         open={resetConfirmOpen}
         onClose={() => setResetConfirmOpen(false)}
         title="Reset Semua Data Lokal?"
-        subtitle="Semua progres drill, buku, PDF lokal, tugas, dan bank salah di perangkat ini akan dihapus bersih."
+        subtitle="Semua progres, sesi kuis, bank salah, dan file lokal di perangkat ini akan dihapus bersih ke 0."
       >
-        <div className="space-y-4">
-          <p className="text-[0.875rem] m-0" style={{ color: 'var(--label-2)' }}>
-            Silabus 49 bab UTBK akan kembali ke status <strong>Belum Mulai</strong> dan angka harian kembali ke <strong>0</strong>. Jika butuh cadangan, klik Ekspor JSON dulu ya.
-          </p>
-          <div className="flex gap-2.5">
-            <button
-              type="button"
-              autoFocus
-              onClick={() => setResetConfirmOpen(false)}
-              className="apple-btn apple-btn--tinted flex-1"
-            >
-              Batal
-            </button>
-            <button
-              type="button"
-              onClick={handleConfirmReset}
-              className="apple-btn apple-btn--destructive flex-1"
-            >
-              Ya, Reset Bersih
-            </button>
-          </div>
+        <div className="flex gap-2.5 pt-2">
+          <button
+            type="button"
+            autoFocus
+            onClick={() => setResetConfirmOpen(false)}
+            className="apple-btn apple-btn--tinted flex-1"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            onClick={handleConfirmReset}
+            className="apple-btn apple-btn--destructive flex-1"
+          >
+            Ya, Reset Bersih
+          </button>
         </div>
       </AppleSheet>
     </>

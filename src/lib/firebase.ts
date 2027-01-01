@@ -23,8 +23,11 @@ export const isFirebaseConfigured = Boolean(
 let app: FirebaseApp | null = null;
 let auth: Auth | null = null;
 let db: Firestore | null = null;
+
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+// Scope drive.file lets this app manage ONLY the UTBK Bank Soal files it creates/uploads in Faisal's 5 TB Google Drive
+googleProvider.addScope('https://www.googleapis.com/auth/drive.file');
 
 if (isFirebaseConfigured) {
   app = initializeApp(firebaseConfig);
