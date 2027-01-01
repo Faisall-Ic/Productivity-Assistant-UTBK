@@ -86,6 +86,7 @@ export const SettingsView: React.FC = () => {
 
   // Interactive statuses
   const [savedNotice, setSavedNotice] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [pushLoading, setPushLoading] = useState(false);
   const [pushStatus, setPushStatus] = useState<string | null>(null);
   const [notifyTestLoading, setNotifyTestLoading] = useState(false);
@@ -119,31 +120,38 @@ export const SettingsView: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSaveError(null);
     const reasons = anchorReasonsText
       .split('\n')
       .map((s) => s.trim())
       .filter(Boolean)
       .slice(0, 8);
 
-    await updateProfile({
-      targetPtn: targetPtn.trim() || 'PTN Impian 2027',
-      targetScore: Math.max(400, Math.min(1000, targetScore)),
-      targetFinishDate,
-      utbkDate,
-      defaultDailyTarget: Math.max(10, Math.min(200, defaultDailyTarget)),
-      cooldownMinutes: Math.max(15, Math.min(480, cooldownMinutes)),
-      activeHourStart: Math.max(0, Math.min(23, activeHourStart)),
-      activeHourEnd: Math.max(0, Math.min(23, activeHourEnd)),
-      telegramChatId: telegramChatId.trim(),
-      parentWhyAnchor: {
-        headline: anchorHeadline.trim() || 'Bikin orang tua tersenyum bangga pas pengumuman SNBT 2027.',
-        reasons: reasons.length > 0 ? reasons : profile.parentWhyAnchor.reasons,
-        tone: anchorTone,
-      },
-    });
-    setLocalGeminiKey(localGeminiKey);
-    setSavedNotice(true);
-    window.setTimeout(() => setSavedNotice(false), 2500);
+    try {
+      await updateProfile({
+        targetPtn: targetPtn.trim() || 'PTN Impian 2027',
+        targetScore: Math.max(400, Math.min(1000, targetScore)),
+        targetFinishDate,
+        utbkDate,
+        defaultDailyTarget: Math.max(10, Math.min(200, defaultDailyTarget)),
+        cooldownMinutes: Math.max(15, Math.min(480, cooldownMinutes)),
+        activeHourStart: Math.max(0, Math.min(23, activeHourStart)),
+        activeHourEnd: Math.max(0, Math.min(23, activeHourEnd)),
+        telegramChatId: telegramChatId.trim(),
+        parentWhyAnchor: {
+          headline:
+            anchorHeadline.trim() ||
+            'Bikin orang tua tersenyum bangga pas pengumuman SNBT 2027.',
+          reasons: reasons.length > 0 ? reasons : profile.parentWhyAnchor.reasons,
+          tone: anchorTone,
+        },
+      });
+      setLocalGeminiKey(localGeminiKey);
+      setSavedNotice(true);
+      window.setTimeout(() => setSavedNotice(false), 2500);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan ke Cloud.');
+    }
   };
 
   const handleEnableWebPush = async () => {
@@ -263,6 +271,15 @@ export const SettingsView: React.FC = () => {
             <span>{savedNotice ? 'Tersimpan!' : 'Simpan'}</span>
           </button>
         </header>
+
+        {saveError ? (
+          <div
+            className="rounded-[12px] p-3 text-[0.8125rem] font-medium"
+            style={{ background: '#ffeceb', color: 'var(--red-text)' }}
+          >
+            Gagal menyimpan ke Firestore: {saveError}
+          </div>
+        ) : null}
 
         {/* 1. CLOUD SYNC & GOOGLE DRIVE 5 TB */}
         <section>

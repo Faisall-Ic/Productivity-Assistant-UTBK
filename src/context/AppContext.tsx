@@ -321,26 +321,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // 1. User Profile
     unsubs.push(
-      onSnapshot(doc(firestore, 'users', uid), async (snap) => {
-        if (snap.exists()) {
-          const data = snap.data() as Partial<UserProfile>;
-          const defaults = createDefaultProfile(user.email || ALLOWED_EMAIL, user.displayName || 'Faisal');
-          setBundle((prev) => ({
-            ...prev,
-            profile: {
-              ...defaults,
-              ...data,
-              parentWhyAnchor: {
-                ...defaults.parentWhyAnchor,
-                ...(data.parentWhyAnchor ?? {}),
+      onSnapshot(
+        doc(firestore, 'users', uid),
+        async (snap) => {
+          if (snap.exists()) {
+            const data = snap.data() as Partial<UserProfile>;
+            const defaults = createDefaultProfile(
+              (user.email || ALLOWED_EMAIL).toLowerCase(),
+              user.displayName || 'Faisal'
+            );
+            setBundle((prev) => ({
+              ...prev,
+              profile: {
+                ...defaults,
+                ...data,
+                parentWhyAnchor: {
+                  ...defaults.parentWhyAnchor,
+                  ...(data.parentWhyAnchor ?? {}),
+                },
               },
-            },
-          }));
-        } else {
-          const initial = createDefaultProfile(user.email || ALLOWED_EMAIL, user.displayName || 'Faisal');
-          await setDoc(doc(firestore, 'users', uid), cleanForFirestore(initial, false));
+            }));
+          } else {
+            const initial = createDefaultProfile(
+              (user.email || ALLOWED_EMAIL).toLowerCase(),
+              user.displayName || 'Faisal'
+            );
+            try {
+              await setDoc(doc(firestore, 'users', uid), cleanForFirestore(initial, false));
+            } catch (err) {
+              console.error('Failed to initialize Firestore user profile:', err);
+            }
+          }
+        },
+        (err) => {
+          console.error('Firestore profile listener error:', err);
         }
-      })
+      )
     );
 
     // 2. Daily Progress
@@ -460,14 +476,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updateProfile = useCallback(
     async (patch: Partial<UserProfile>) => {
-      const next: UserProfile = {
-        ...bundle.profile,
+      const prevProfile = bundle.profile;
+      const merged: UserProfile = {
+        ...prevProfile,
         ...patch,
+        displayName:
+          (patch.displayName ?? prevProfile.displayName ?? user?.displayName ?? 'Faisal')
+            .trim()
+            .slice(0, 100) || 'Faisal',
+        email: (user?.email || patch.email || prevProfile.email || ALLOWED_EMAIL).toLowerCase(),
+        targetScore: Math.round(Number(patch.targetScore ?? prevProfile.targetScore) || 700),
+        defaultDailyTarget: Math.round(
+          Number(patch.defaultDailyTarget ?? prevProfile.defaultDailyTarget) || 50
+        ),
+        cooldownMinutes: Math.round(
+          Number(patch.cooldownMinutes ?? prevProfile.cooldownMinutes) || 120
+        ),
+        activeHourStart: Math.round(
+          Number(patch.activeHourStart ?? prevProfile.activeHourStart ?? 6)
+        ),
+        activeHourEnd: Math.round(
+          Number(patch.activeHourEnd ?? prevProfile.activeHourEnd ?? 23)
+        ),
         updatedAt: new Date().toISOString(),
       };
-      setBundle((prev) => ({ ...prev, profile: next }));
+      setBundle((prev) => ({ ...prev, profile: merged }));
       if (isCloud && user && db) {
-        await setDoc(doc(db, 'users', user.uid), cleanForFirestore(next, false), { merge: true });
+        try {
+          await setDoc(doc(db, 'users', user.uid), cleanForFirestore(merged, false), {
+            merge: true,
+          });
+        } catch (err) {
+          setBundle((prev) => ({ ...prev, profile: prevProfile }));
+          throw err;
+        }
       }
     },
     [bundle.profile, isCloud, user]
