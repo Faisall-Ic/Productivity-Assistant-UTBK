@@ -20,26 +20,25 @@ service cloud.firestore {
     function isOwner(userId) {
       return isAuthenticated() &&
              request.auth.uid == userId &&
-             'email_verified' in request.auth.token &&
              request.auth.token.email_verified == true &&
-             'email' in request.auth.token &&
+             request.auth.token.email is string &&
              request.auth.token.email.lower() == 'faisalworkwithai@gmail.com';
     }
     function uidUnchanged() { return !('uid' in request.resource.data) || request.resource.data.uid == request.auth.uid; }
     function uidNotModified() { return !('uid' in request.resource.data) || request.resource.data.uid == resource.data.uid; }
     function immutable(fields) { return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields); }
 
-    // --- Primitive & Format Helpers ---
-    function str(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
-    function optStr(d, k, max) { return !(k in d) || d[k] == null || (d[k] is string && d[k].size() <= max); }
-    function num(v, min, max) { return v is number && v >= min && v <= max; }
-    function optNum(d, k, min, max) { return !(k in d) || d[k] == null || num(d[k], min, max); }
+    // --- Primitive & Format Helpers (Zero-Backslash RE2 Patterns) ---
+    function isStr(v, minLen, maxLen) { return v is string && v.size() >= minLen && v.size() <= maxLen; }
+    function optStr(d, k, maxLen) { return !(k in d) || d[k] == null || (d[k] is string && d[k].size() <= maxLen); }
+    function isNum(v, minVal, maxVal) { return v is number && v >= minVal && v <= maxVal; }
+    function optNum(d, k, minVal, maxVal) { return !(k in d) || d[k] == null || isNum(d[k], minVal, maxVal); }
     function optBool(d, k) { return !(k in d) || d[k] == null || d[k] is bool; }
-    function subtes(v) { return v is string && v in ['PM', 'PK', 'PU', 'PPU', 'PBM', 'LBI', 'LBE']; }
-    function dateStr(v) { return v is string && v.size() == 10 && v.matches('^\\d{4}-\\d{2}-\\d{2}$'); }
-    function dt(v) { return v is timestamp || (v is string && v.size() >= 19 && v.size() <= 40 && v.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}.*$')); }
+    function isSubtes(v) { return v is string && v in ['PM', 'PK', 'PU', 'PPU', 'PBM', 'LBI', 'LBE']; }
+    function dateStr(v) { return v is string && v.size() == 10 && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'); }
+    function dt(v) { return v is timestamp || (v is string && v.size() >= 19 && v.size() <= 40 && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}.*$')); }
     function optDt(d, k) { return !(k in d) || d[k] == null || d[k] == '' || dt(d[k]); }
-    function optUrl(d, k, max) { return !(k in d) || d[k] == null || d[k] == '' || (d[k] is string && d[k].size() <= max && d[k].matches('^https?://[^\\s]+$')); }
+    function optUrl(d, k, maxLen) { return !(k in d) || d[k] == null || d[k] == '' || (d[k] is string && d[k].size() <= maxLen && d[k].matches('^https?://.*')); }
 
     // --- Nested Validators ---
     function isValidAnchor(a) {
@@ -53,8 +52,8 @@ service cloud.firestore {
     function isValidPushSub(s) {
       return s is map && s.keys().hasOnly(['endpoint', 'p256dh', 'auth', 'deviceLabel', 'createdAt']) &&
              s.keys().hasAll(['endpoint', 'p256dh', 'auth']) &&
-             str(s.endpoint, 9, 2048) && s.endpoint.matches('^https://[^\\s]+$') &&
-             str(s.p256dh, 1, 512) && str(s.auth, 1, 512) &&
+             isStr(s.endpoint, 9, 2048) && s.endpoint.matches('^https://.*') &&
+             isStr(s.p256dh, 1, 512) && isStr(s.auth, 1, 512) &&
              optStr(s, 'deviceLabel', 100) && optDt(s, 'createdAt');
     }
     function isValidPushList(l) {
@@ -67,23 +66,23 @@ service cloud.firestore {
                'displayName', 'email', 'targetPtn', 'targetScore', 'targetFinishDate', 'utbkDate',
                'defaultDailyTarget', 'cooldownMinutes', 'activeHourStart', 'activeHourEnd',
                'parentWhyAnchor', 'telegramChatId', 'webPushSubscriptions',
-               'lastActiveAt', 'lastNudgeAt', 'recentNudgeSnippets', 'updatedAt',
+               'lastActiveAt', 'lastNudgeAt', 'recentNudgeSnippets', 'updatedAt', 'createdAt',
                'lastExecutionId',
                'sleepCutoff', 'rewardMinutesPerSoal', 'milestoneSoal', 'milestoneBonusMinutes',
                'ladderBonusMinutes', 'workoutBonusMinutes', 'readingBonusMinutes',
                'dayModeDefaults', 'syllabusSeeded'
              ]) &&
              d.keys().hasAll(['displayName', 'email', 'targetFinishDate', 'utbkDate', 'defaultDailyTarget', 'cooldownMinutes']) &&
-             str(d.displayName, 1, 100) &&
-             str(d.email, 5, 254) && d.email.lower() == request.auth.token.email.lower() &&
+             isStr(d.displayName, 1, 100) &&
+             isStr(d.email, 5, 254) && d.email.lower() == request.auth.token.email.lower() &&
              optStr(d, 'targetPtn', 120) && optNum(d, 'targetScore', 0, 1000) &&
              dateStr(d.targetFinishDate) && dateStr(d.utbkDate) &&
-             num(d.defaultDailyTarget, 1, 500) && num(d.cooldownMinutes, 0, 1440) &&
+             isNum(d.defaultDailyTarget, 1, 500) && isNum(d.cooldownMinutes, 0, 1440) &&
              optNum(d, 'activeHourStart', 0, 24) && optNum(d, 'activeHourEnd', 0, 24) &&
              (!('parentWhyAnchor' in d) || isValidAnchor(d.parentWhyAnchor)) &&
              optStr(d, 'telegramChatId', 64) &&
              (!('webPushSubscriptions' in d) || isValidPushList(d.webPushSubscriptions)) &&
-             optDt(d, 'lastActiveAt') && optDt(d, 'lastNudgeAt') && optDt(d, 'updatedAt') &&
+             optDt(d, 'lastActiveAt') && optDt(d, 'lastNudgeAt') && optDt(d, 'updatedAt') && optDt(d, 'createdAt') &&
              (!('recentNudgeSnippets' in d) || d.recentNudgeSnippets == null || (d.recentNudgeSnippets is list && d.recentNudgeSnippets.size() <= 20)) &&
              optStr(d, 'lastExecutionId', 200) &&
              optStr(d, 'sleepCutoff', 10) && optNum(d, 'rewardMinutesPerSoal', 0, 120) &&
@@ -98,9 +97,9 @@ service cloud.firestore {
              d.keys().hasOnly(['logicalDate', 'weekId', 'targetSoal', 'completedSoal', 'correctSoal', 'overdriveSoal', 'cooldownEndsAt', 'cooldownBypassed', 'subtesStats', 'tryoutScore', 'tryoutNote', 'updatedAt']) &&
              d.keys().hasAll(['logicalDate', 'weekId', 'targetSoal', 'completedSoal', 'correctSoal', 'overdriveSoal', 'cooldownBypassed']) &&
              d.logicalDate == dateId && dateStr(d.weekId) &&
-             num(d.targetSoal, 0, 500) && num(d.completedSoal, 0, 1000) &&
-             num(d.overdriveSoal, 0, 1000) && num(d.correctSoal, 0, d.completedSoal + d.overdriveSoal) &&
-             (!('cooldownEndsAt' in d) || d.cooldownEndsAt == null || num(d.cooldownEndsAt, 0, 4102444800000) || dt(d.cooldownEndsAt)) &&
+             isNum(d.targetSoal, 0, 500) && isNum(d.completedSoal, 0, 1000) &&
+             isNum(d.overdriveSoal, 0, 1000) && isNum(d.correctSoal, 0, d.completedSoal + d.overdriveSoal) &&
+             (!('cooldownEndsAt' in d) || d.cooldownEndsAt == null || isNum(d.cooldownEndsAt, 0, 4102444800000) || dt(d.cooldownEndsAt)) &&
              d.cooldownBypassed is bool &&
              (!('subtesStats' in d) || d.subtesStats == null || (d.subtesStats is map && d.subtesStats.keys().hasOnly(['PM', 'PK', 'PU', 'PPU', 'PBM', 'LBI', 'LBE']))) &&
              optNum(d, 'tryoutScore', 0, 1000) && optStr(d, 'tryoutNote', 2000) && optDt(d, 'updatedAt');
@@ -109,24 +108,24 @@ service cloud.firestore {
     function isValidQuizSession(d) {
       return d.keys().hasOnly(['logicalDate', 'weekId', 'prompt', 'mode', 'subtes', 'resourceId', 'resourceTitle', 'sectionLabel', 'questions', 'answers', 'currentIndex', 'completed', 'createdAt', 'updatedAt']) &&
              d.keys().hasAll(['logicalDate', 'weekId', 'prompt', 'mode', 'subtes', 'questions', 'answers', 'currentIndex', 'completed', 'createdAt']) &&
-             dateStr(d.logicalDate) && dateStr(d.weekId) && str(d.prompt, 0, 2000) &&
+             dateStr(d.logicalDate) && dateStr(d.weekId) && isStr(d.prompt, 0, 2000) &&
              d.mode in ['free', 'ebook_phase1', 'escalate_3level', 'microstart', 'mistake_redrill'] &&
-             (subtes(d.subtes) || d.subtes == 'MIXED') &&
+             (isSubtes(d.subtes) || d.subtes == 'MIXED') &&
              optStr(d, 'resourceId', 120) && optStr(d, 'resourceTitle', 200) && optStr(d, 'sectionLabel', 200) &&
              d.questions is list && d.questions.size() <= 60 &&
              (d.questions.size() == 0 || (d.questions[0] is map && d.questions[0].size() <= 20 && d.questions[d.questions.size() - 1] is map && d.questions[d.questions.size() - 1].size() <= 20)) &&
              d.answers is map && d.answers.size() <= 60 &&
-             num(d.currentIndex, 0, 60) && d.completed is bool && dt(d.createdAt) && optDt(d, 'updatedAt');
+             isNum(d.currentIndex, 0, 60) && d.completed is bool && dt(d.createdAt) && optDt(d, 'updatedAt');
     }
 
     function isValidMistakeItem(d) {
       return d.keys().hasOnly(['logicalDate', 'weekId', 'subtes', 'topicName', 'source', 'sourceLabel', 'questionMarkdown', 'coreConceptMd', 'correctAnswerNote', 'userNote', 'reviewed', 'escalatedCount', 'createdAt', 'updatedAt']) &&
              d.keys().hasAll(['logicalDate', 'weekId', 'subtes', 'topicName', 'source', 'sourceLabel', 'questionMarkdown', 'reviewed', 'escalatedCount', 'createdAt']) &&
-             dateStr(d.logicalDate) && dateStr(d.weekId) && subtes(d.subtes) && str(d.topicName, 1, 200) &&
-             d.source in ['web_quiz', 'manual_external', 'tryout'] && str(d.sourceLabel, 0, 400) &&
-             str(d.questionMarkdown, 1, 10000) && optStr(d, 'coreConceptMd', 4000) &&
+             dateStr(d.logicalDate) && dateStr(d.weekId) && isSubtes(d.subtes) && isStr(d.topicName, 1, 200) &&
+             d.source in ['web_quiz', 'manual_external', 'tryout'] && isStr(d.sourceLabel, 0, 400) &&
+             isStr(d.questionMarkdown, 1, 10000) && optStr(d, 'coreConceptMd', 4000) &&
              optStr(d, 'correctAnswerNote', 4000) && optStr(d, 'userNote', 3000) &&
-             d.reviewed is bool && num(d.escalatedCount, 0, 100) && dt(d.createdAt) && optDt(d, 'updatedAt');
+             d.reviewed is bool && isNum(d.escalatedCount, 0, 100) && dt(d.createdAt) && optDt(d, 'updatedAt');
     }
 
     function isValidWeeklyPlan(d, weekId) {
@@ -134,7 +133,7 @@ service cloud.firestore {
              d.keys().hasOnly(['weekId', 'generatedFromWeekId', 'diagnosisMd', 'strategyType', 'dailyTargets', 'recommendedSources', 'locked', 'createdAt', 'updatedAt']) &&
              d.keys().hasAll(['weekId', 'generatedFromWeekId', 'diagnosisMd', 'strategyType', 'dailyTargets', 'locked', 'createdAt']) &&
              d.weekId == weekId && (d.generatedFromWeekId == '' || dateStr(d.generatedFromWeekId)) &&
-             str(d.diagnosisMd, 0, 15000) && d.strategyType in ['focused', 'balanced'] &&
+             isStr(d.diagnosisMd, 0, 15000) && d.strategyType in ['focused', 'balanced'] &&
              d.dailyTargets is list && d.dailyTargets.size() <= 7 &&
              (!('recommendedSources' in d) || d.recommendedSources == null || (d.recommendedSources is list && d.recommendedSources.size() <= 20)) &&
              d.locked is bool && dt(d.createdAt) && optDt(d, 'updatedAt');
@@ -143,7 +142,7 @@ service cloud.firestore {
     function isValidBankResource(d) {
       return d.keys().hasOnly(['title', 'subtes', 'type', 'storage', 'driveFileId', 'driveWebLink', 'externalUrl', 'fileName', 'fileSizeKb', 'pageCount', 'sections', 'createdAt', 'updatedAt']) &&
              d.keys().hasAll(['title', 'subtes', 'type', 'storage', 'createdAt']) &&
-             str(d.title, 1, 200) && (subtes(d.subtes) || d.subtes == 'ALL') &&
+             isStr(d.title, 1, 200) && (isSubtes(d.subtes) || d.subtes == 'ALL') &&
              d.type in ['pdf', 'image'] && d.storage in ['google_drive', 'local_indexeddb', 'external_link'] &&
              optStr(d, 'driveFileId', 200) && optUrl(d, 'driveWebLink', 1000) && optUrl(d, 'externalUrl', 1000) &&
              optStr(d, 'fileName', 260) && optNum(d, 'fileSizeKb', 0, 5000000) && optNum(d, 'pageCount', 0, 10000) &&
@@ -155,7 +154,7 @@ service cloud.firestore {
       return dateStr(dateId) &&
              d.keys().hasOnly(['date', 'label', 'score', 'notes', 'createdAt', 'evaluated']) &&
              d.keys().hasAll(['date', 'label', 'createdAt']) &&
-             d.date == dateId && str(d.label, 1, 150) && optNum(d, 'score', 0, 1000) &&
+             d.date == dateId && isStr(d.label, 1, 150) && optNum(d, 'score', 0, 1000) &&
              optStr(d, 'notes', 3000) && optBool(d, 'evaluated') && dt(d.createdAt);
     }
 
@@ -166,7 +165,7 @@ service cloud.firestore {
     match /users/{userId} {
       allow read: if isOwner(userId);
       allow create: if isOwner(userId) && uidUnchanged() && isValidUserProfile(request.resource.data);
-      allow update: if isOwner(userId) && uidNotModified() && (!('email' in resource.data) || request.resource.data.email.lower() == resource.data.email.lower()) && isValidUserProfile(request.resource.data);
+      allow update: if isOwner(userId) && uidNotModified() && (!('email' in resource.data) || !(resource.data.email is string) || request.resource.data.email.lower() == resource.data.email.lower()) && isValidUserProfile(request.resource.data);
       allow delete: if false;
 
       match /dailyProgress/{dateId} {

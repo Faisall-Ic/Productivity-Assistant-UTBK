@@ -40,6 +40,8 @@ export const SettingsView: React.FC = () => {
   const {
     mode,
     user,
+    cloudSyncStatus,
+    cloudSyncError,
     logicalToday,
     profile,
     todayProgress,
@@ -157,12 +159,16 @@ export const SettingsView: React.FC = () => {
   const handleEnableWebPush = async () => {
     setPushLoading(true);
     setPushStatus(null);
+    let subDebug = '';
     try {
       const sub = await subscribeWebPush();
+      subDebug = `endpoint=${sub.endpoint.slice(0, 32)}..., len=${sub.endpoint.length}`;
       await saveWebPushSubscription(sub);
       setPushStatus(`✓ Notifikasi Web Push aktif di perangkat "${sub.deviceLabel}"!`);
     } catch (err) {
-      setPushStatus(err instanceof Error ? err.message : 'Gagal mengaktifkan Web Push.');
+      const msg = err instanceof Error ? err.message : 'Gagal mengaktifkan Web Push.';
+      const diag = `[v2.4 · email=${user?.email || 'none'} · verified=${String(user?.emailVerified)} · sync=${cloudSyncStatus}${cloudSyncError ? ` (${cloudSyncError})` : ''}${subDebug ? ` · ${subDebug}` : ''}]`;
+      setPushStatus(`${msg} ${diag}`);
     } finally {
       setPushLoading(false);
     }
@@ -300,7 +306,9 @@ export const SettingsView: React.FC = () => {
                   </div>
                   <div className="text-[0.8125rem]" style={{ color: 'var(--label-2)' }}>
                     {mode === 'cloud'
-                      ? 'Firestore Spark & sinkronisasi iPhone ↔ Laptop aktif.'
+                      ? cloudSyncStatus === 'error'
+                        ? `⚠ Firestore ditolak (${cloudSyncError || 'permission-denied'}) — cek tab Rules di Firebase Console.`
+                        : 'Firestore Spark & sinkronisasi iPhone ↔ Laptop aktif (v2.4).'
                       : isFirebaseConfigured
                         ? 'Masuk dengan faisalworkwithai@gmail.com untuk sinkronisasi + Drive 5 TB.'
                         : 'Tambahkan env VITE_FIREBASE_* di Vercel untuk mengaktifkan sinkronisasi cloud & notifikasi tiap jam.'}

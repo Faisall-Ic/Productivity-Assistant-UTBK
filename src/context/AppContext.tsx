@@ -163,6 +163,8 @@ interface AppContextValue {
   user: User | null;
   authLoading: boolean;
   authError: string | null;
+  cloudSyncStatus: 'idle' | 'connected' | 'error';
+  cloudSyncError: string | null;
   usingLocalFallback: boolean;
   driveAccessToken: string | null;
 
@@ -245,6 +247,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(isFirebaseConfigured);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<'idle' | 'connected' | 'error'>('idle');
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const [usingLocalFallback, setUsingLocalFallback] = useState<boolean>(!isFirebaseConfigured);
   const [driveAccessToken, setDriveAccessToken] = useState<string | null>(() => getDriveAccessToken());
 
@@ -314,7 +318,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Real-Time Firestore Listeners when signed into Cloud Mode
   useEffect(() => {
-    if (!isCloud || !user || !db) return;
+    if (!isCloud || !user || !db) {
+      setCloudSyncStatus('idle');
+      setCloudSyncError(null);
+      return;
+    }
     const uid = user.uid;
     const firestore = db;
     const unsubs: Array<() => void> = [];
@@ -324,6 +332,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       onSnapshot(
         doc(firestore, 'users', uid),
         async (snap) => {
+          setCloudSyncStatus('connected');
+          setCloudSyncError(null);
           if (snap.exists()) {
             const data = snap.data() as Partial<UserProfile>;
             const defaults = createDefaultProfile(
@@ -349,11 +359,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             try {
               await setDoc(doc(firestore, 'users', uid), cleanForFirestore(initial, false));
             } catch (err) {
+              const msg = err instanceof Error ? err.message : 'Gagal inisialisasi profil Firestore.';
+              setCloudSyncStatus('error');
+              setCloudSyncError(`Init write: ${msg}`);
               console.error('Failed to initialize Firestore user profile:', err);
             }
           }
         },
         (err) => {
+          setCloudSyncStatus('error');
+          setCloudSyncError(`Read: ${err.message}`);
           console.error('Firestore profile listener error:', err);
         }
       )
@@ -477,35 +492,75 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateProfile = useCallback(
     async (patch: Partial<UserProfile>) => {
       const prevProfile = bundle.profile;
+      const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+      const rawFinish = String(patch.targetFinishDate ?? prevProfile.targetFinishDate ?? '2027-02-28').trim();
+      const rawUtbk = String(patch.utbkDate ?? prevProfile.utbkDate ?? '2027-04-21').trim();
+      const rawAnchor = patch.parentWhyAnchor ?? prevProfile.parentWhyAnchor;
+      const rawSubs = patch.webPushSubscriptions ?? prevProfile.webPushSubscriptions ?? [];
+      const cleanSubs: WebPushSubRecord[] = rawSubs
+        .filter((s) => s && typeof s.endpoint === 'string' && typeof s.p256dh === 'string' && typeof s.auth === 'string')
+        .slice(-10)
+        .map((s) => ({
+          endpoint: s.endpoint.trim(),
+          p256dh: s.p256dh.trim(),
+          auth: s.auth.trim(),
+          deviceLabel: String(s.deviceLabel || 'Device').trim().slice(0, 100),
+          createdAt: typeof s.createdAt === 'string' && s.createdAt.length >= 19 ? s.createdAt : new Date().toISOString(),
+        }));
+
       const merged: UserProfile = {
-        ...prevProfile,
-        ...patch,
         displayName:
           (patch.displayName ?? prevProfile.displayName ?? user?.displayName ?? 'Faisal')
             .trim()
             .slice(0, 100) || 'Faisal',
         email: (user?.email || patch.email || prevProfile.email || ALLOWED_EMAIL).toLowerCase(),
-        targetScore: Math.round(Number(patch.targetScore ?? prevProfile.targetScore) || 700),
-        defaultDailyTarget: Math.round(
-          Number(patch.defaultDailyTarget ?? prevProfile.defaultDailyTarget) || 50
+        targetPtn: String(patch.targetPtn ?? prevProfile.targetPtn ?? 'PTN Impian 2027').trim().slice(0, 120),
+        targetScore: Math.max(0, Math.min(1000, Math.round(Number(patch.targetScore ?? prevProfile.targetScore) || 700))),
+        targetFinishDate: dateRe.test(rawFinish) ? rawFinish : '2027-02-28',
+        utbkDate: dateRe.test(rawUtbk) ? rawUtbk : '2027-04-21',
+        defaultDailyTarget: Math.max(
+          1,
+          Math.min(500, Math.round(Number(patch.defaultDailyTarget ?? prevProfile.defaultDailyTarget) || 50))
         ),
-        cooldownMinutes: Math.round(
-          Number(patch.cooldownMinutes ?? prevProfile.cooldownMinutes) || 120
+        cooldownMinutes: Math.max(
+          0,
+          Math.min(1440, Math.round(Number(patch.cooldownMinutes ?? prevProfile.cooldownMinutes) || 120))
         ),
-        activeHourStart: Math.round(
-          Number(patch.activeHourStart ?? prevProfile.activeHourStart ?? 6)
+        activeHourStart: Math.max(
+          0,
+          Math.min(24, Math.round(Number(patch.activeHourStart ?? prevProfile.activeHourStart ?? 6)))
         ),
-        activeHourEnd: Math.round(
-          Number(patch.activeHourEnd ?? prevProfile.activeHourEnd ?? 23)
+        activeHourEnd: Math.max(
+          0,
+          Math.min(24, Math.round(Number(patch.activeHourEnd ?? prevProfile.activeHourEnd ?? 23)))
         ),
+        parentWhyAnchor: {
+          headline: String(rawAnchor?.headline || 'Bikin orang tua tersenyum bangga pas pengumuman SNBT 2027.')
+            .trim()
+            .slice(0, 300),
+          reasons: Array.isArray(rawAnchor?.reasons)
+            ? rawAnchor.reasons.map((r) => String(r).trim().slice(0, 300)).filter(Boolean).slice(0, 10)
+            : [],
+          tone:
+            rawAnchor?.tone === 'strict' || rawAnchor?.tone === 'heartfelt' || rawAnchor?.tone === 'balanced'
+              ? rawAnchor.tone
+              : 'balanced',
+        },
+        telegramChatId: String(patch.telegramChatId ?? prevProfile.telegramChatId ?? '').trim().slice(0, 64),
+        webPushSubscriptions: cleanSubs,
+        lastActiveAt: String(patch.lastActiveAt ?? prevProfile.lastActiveAt ?? ''),
+        lastNudgeAt: String(patch.lastNudgeAt ?? prevProfile.lastNudgeAt ?? ''),
+        recentNudgeSnippets: Array.isArray(patch.recentNudgeSnippets ?? prevProfile.recentNudgeSnippets)
+          ? (patch.recentNudgeSnippets ?? prevProfile.recentNudgeSnippets).slice(-20)
+          : [],
         updatedAt: new Date().toISOString(),
       };
       setBundle((prev) => ({ ...prev, profile: merged }));
       if (isCloud && user && db) {
         try {
-          await setDoc(doc(db, 'users', user.uid), cleanForFirestore(merged, false), {
-            merge: true,
-          });
+          await setDoc(doc(db, 'users', user.uid), merged, { merge: true });
+          setCloudSyncStatus('connected');
+          setCloudSyncError(null);
         } catch (err) {
           setBundle((prev) => ({ ...prev, profile: prevProfile }));
           throw err;
@@ -1045,6 +1100,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     user,
     authLoading,
     authError,
+    cloudSyncStatus,
+    cloudSyncError,
     usingLocalFallback,
     driveAccessToken,
     signInGoogle,
