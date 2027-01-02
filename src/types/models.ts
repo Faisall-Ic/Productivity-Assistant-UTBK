@@ -4,7 +4,7 @@ export type NavTab = 'home' | 'bank' | 'settings';
 
 export type AutoDayType = 'drill' | 'sunday_eval' | 'tryout';
 
-export type NudgeTone = 'balanced' | 'strict' | 'heartfelt';
+export type NudgeTone = 'balanced' | 'strict' | 'brutal' | 'heartfelt';
 
 export interface ParentWhyAnchor {
   headline: string;

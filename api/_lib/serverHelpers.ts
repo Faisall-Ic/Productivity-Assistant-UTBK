@@ -146,6 +146,47 @@ export async function callGeminiText(
   return json.candidates?.[0]?.content?.parts?.[0]?.text || 'Maaf, AI tidak mengembalikan jawaban.';
 }
 
+export interface GeminiContentTurn {
+  role: 'user' | 'model';
+  parts: Array<Record<string, unknown>>;
+}
+
+export async function callGeminiChat(
+  systemInstruction: string,
+  contents: GeminiContentTurn[],
+  temperature = 0.55
+): Promise<string> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY belum disetel di Vercel Environment Variables.');
+  }
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        contents,
+        generationConfig: { temperature, maxOutputTokens: 2048 },
+      }),
+    }
+  );
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(`Gemini Chat error (${res.status}): ${detail.slice(0, 160)}`);
+  }
+  const json = (await res.json()) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+  return (
+    json.candidates?.[0]?.content?.parts
+      ?.map((p) => p.text || '')
+      .join('')
+      .trim() || 'Maaf, Gemini tidak mengembalikan balasan. Coba kirim ulang pesan kamu.'
+  );
+}
+
 /* ============================================================================
  * ZERO-DEPENDENCY FIRESTORE REST CLIENT (via FIREBASE_SERVICE_ACCOUNT_JSON)
  * ============================================================================ */
@@ -313,31 +354,125 @@ export async function fsPatchDoc(
  * TELEGRAM BOT & WEB PUSH DELIVERY
  * ============================================================================ */
 
+export function formatMarkdownForTelegramHtml(md: string): string {
+  // Escape HTML first so arbitrary `<`, `>`, `&` from math expressions never break Telegram HTML mode
+  let safe = md
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+  // Convert fenced code blocks ```...``` -> <pre>...</pre>
+  safe = safe.replace(/```(?:[a-zA-Z0-9_-]+)?\n?([\s\S]*?)```/g, '<pre>$1</pre>');
+  // Convert inline code `...` -> <code>...</code>
+  safe = safe.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  // Convert Markdown headers ### Title -> <b>Title</b>
+  safe = safe.replace(/^#{1,6}\s+(.+)$/gm, '<b>$1</b>');
+  // Convert **bold** -> <b>bold</b>
+  safe = safe.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
+  return safe.trim();
+}
+
+export async function sendTelegramChatAction(
+  chatId: string,
+  action: 'typing' = 'typing'
+): Promise<void> {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN;
+  if (!botToken || !chatId) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${botToken}/sendChatAction`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, action }),
+    });
+  } catch {
+    // non-fatal
+  }
+}
+
+export async function downloadTelegramPhotoBase64(
+  fileId: string
+): Promise<{ base64: string; mimeType: string } | null> {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN;
+  if (!botToken || !fileId) return null;
+  const infoRes = await fetch(
+    `https://api.telegram.org/bot${botToken}/getFile?file_id=${encodeURIComponent(fileId)}`
+  );
+  if (!infoRes.ok) return null;
+  const info = (await infoRes.json()) as { ok?: boolean; result?: { file_path?: string } };
+  const filePath = info.result?.file_path;
+  if (!filePath) return null;
+
+  const binRes = await fetch(`https://api.telegram.org/file/bot${botToken}/${filePath}`);
+  if (!binRes.ok) return null;
+  const buf = Buffer.from(await binRes.arrayBuffer());
+  const lower = filePath.toLowerCase();
+  const mimeType = lower.endsWith('.png')
+    ? 'image/png'
+    : lower.endsWith('.webp')
+      ? 'image/webp'
+      : 'image/jpeg';
+  return { base64: buf.toString('base64'), mimeType };
+}
+
 export async function sendTelegramMessage(
   chatId: string,
   text: string,
-  ctaLabel = '⚡ Mulai 3 Soal Pemanasan Sekarang',
-  ctaUrl = `${APP_PUBLIC_URL}/?quick=microstart`
+  ctaLabel?: string,
+  ctaUrl?: string
 ): Promise<{ ok: boolean; error?: string }> {
   const botToken = process.env.TELEGRAM_BOT_TOKEN;
   if (!botToken || !chatId) {
     return { ok: false, error: 'TELEGRAM_BOT_TOKEN atau chatId belum disetel.' };
   }
-  const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+
+  // Split very long AI responses safely under Telegram's 4096-char limit
+  const chunks: string[] = [];
+  let remaining = text.trim();
+  while (remaining.length > 3800) {
+    let splitAt = remaining.lastIndexOf('\n\n', 3800);
+    if (splitAt < 1000) splitAt = remaining.lastIndexOf('\n', 3800);
+    if (splitAt < 1000) splitAt = 3800;
+    chunks.push(remaining.slice(0, splitAt).trim());
+    remaining = remaining.slice(splitAt).trim();
+  }
+  if (remaining) chunks.push(remaining);
+
+  for (let i = 0; i < chunks.length; i += 1) {
+    const isLast = i === chunks.length - 1;
+    const replyMarkup =
+      isLast && ctaLabel && ctaUrl
+        ? { inline_keyboard: [[{ text: ctaLabel, url: ctaUrl }]] }
+        : undefined;
+
+    const payload: Record<string, unknown> = {
       chat_id: chatId,
-      text,
+      text: chunks[i],
       parse_mode: 'HTML',
-      reply_markup: {
-        inline_keyboard: [[{ text: ctaLabel, url: ctaUrl }]],
-      },
-    }),
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    return { ok: false, error: `Telegram error (${res.status}): ${body.slice(0, 120)}` };
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+    };
+
+    const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+
+    if (!res.ok) {
+      // Fallback to plain text if Telegram HTML entity parsing fails on any edge-case symbol
+      const plainRes = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: chunks[i].replace(/<[^>]+>/g, ''),
+          ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+        }),
+      });
+      if (!plainRes.ok) {
+        const body = await plainRes.text().catch(() => '');
+        return { ok: false, error: `Telegram error (${plainRes.status}): ${body.slice(0, 120)}` };
+      }
+    }
   }
   return { ok: true };
 }
@@ -424,6 +559,21 @@ export async function craftAccountabilityNudge(ctx: NudgeContext): Promise<{
 
   // Deterministic No-AI Fallback (always ready if Gemini is down/rate-limited)
   const fallback = (() => {
+    const hh = String(ctx.wibHour).padStart(2, '0');
+    if (ctx.tone === 'brutal') {
+      if (ctx.isSunday) {
+        return {
+          pushTitle: `WOI ANJING! Evaluasi Minggu (H-${ctx.daysToUtbk})`,
+          pushBody: `Hari Minggu bukan buat rebahan doang bangsat! Subtes ${ctx.weakestSubtes} lu masih ancur — bedah sekarang!`,
+          telegramMessage: `<b>WOI ANJING, MELEK LU!</b>\n\nHari Minggu bukannya evaluasi malah bengong, sisa <b>${ctx.daysToUtbk} hari</b> ke UTBK! Subtes terlemah lu <b>${ctx.weakestSubtes}</b> masih acak-acakan, ngarep lolos PTN dari mana lu bangsat?!\n\nInget janji lu sendiri: <i>"${ctx.anchorHeadline}"</i>\n\nBuka Ruang Evaluasi SEKARANG, bedah kesalahan lu, kunci jadwal minggu depan!`,
+        };
+      }
+      return {
+        pushTitle: `WOI ANJING! Masih ${ctx.todayCount}/${ctx.targetCount} soal (H-${ctx.daysToUtbk})`,
+        pushBody: `Jam ${hh}:00 WIB belom gerak tapi mimpi PTN tinggi, ngarep apa lu bangsat?! Tap hajar 3 soal sekarang!`,
+        telegramMessage: `<b>WOI ANJING, BANGUN LU!</b>\n\nUdah jam <b>${hh}:00 WIB</b> progres lu masih <b>${ctx.todayCount}/${ctx.targetCount} soal</b>, sisa <b>${ctx.daysToUtbk} hari</b> lagi ke UTBK! Impian PTN lu setinggi langit tapi latihan soal kagak jalan — ngarep apa lu bangsat?!\n\nInget alasan lu: <i>"${ctx.anchorHeadline}"</i>\n\nJangan cuma omdo pengen banggain ortu doang. Tap tombol di bawah, hajar <b>3 soal pemanasan</b> SEKARANG JUGA!`,
+      };
+    }
     if (ctx.isSunday) {
       return {
         pushTitle: `Evaluasi Minggu · H-${ctx.daysToUtbk} UTBK`,
@@ -435,7 +585,7 @@ export async function craftAccountabilityNudge(ctx: NudgeContext): Promise<{
       return {
         pushTitle: `Sal, masih ${ctx.todayCount}/${ctx.targetCount} soal (H-${ctx.daysToUtbk})`,
         pushBody: `Nonton reels doang nggak bikin ortu senyum pas pengumuman. Tap sini → 3 soal pemanasan sekarang (3 menit).`,
-        telegramMessage: `<b>Sal, bangun sebentar.</b>\n\nJam ${String(ctx.wibHour).padStart(2, '0')}:00 WIB · Progres hari ini: <b>${ctx.todayCount}/${ctx.targetCount} soal</b> · Sisa <b>${ctx.daysToUtbk} hari</b> ke UTBK.\n\n<i>"${ctx.anchorHeadline}"</i>\n\nRasa kosong nggak bakal hilang kalau lu tunggu mood. Jangan mikir 50 soal dulu — tap tombol di bawah, hajar <b>3 soal pemanasan</b> sekarang juga.`,
+        telegramMessage: `<b>Sal, bangun sebentar.</b>\n\nJam ${hh}:00 WIB · Progres hari ini: <b>${ctx.todayCount}/${ctx.targetCount} soal</b> · Sisa <b>${ctx.daysToUtbk} hari</b> ke UTBK.\n\n<i>"${ctx.anchorHeadline}"</i>\n\nRasa kosong nggak bakal hilang kalau lu tunggu mood. Jangan mikir 50 soal dulu — tap tombol di bawah, hajar <b>3 soal pemanasan</b> sekarang juga.`,
       };
     }
     if (toneLevel === 2) {
@@ -454,8 +604,20 @@ export async function craftAccountabilityNudge(ctx: NudgeContext): Promise<{
 
   if (!process.env.GEMINI_API_KEY) return fallback;
 
+  const toneDirective =
+    ctx.tone === 'brutal'
+      ? `MODE BRUTAL / TAMPAR KASAR (DIMINTA LANGSUNG OLEH FAISAL UNTUK MENAMPAR RASA MALASNYA):
+- Gunakan bahasa kasar tongkrongan Indonesia yang tajam & menampar (contoh gaya yang dia minta: "woi anjing, lu jam segini belum latihan soal apapun tapi impiannya tinggi, ngarep apa lu bangsat!!", "jangan omdo doang", "rebahan terus mau masuk PTN dari mana?").
+- Serang RASA MALAS, PENUNDAAN, dan OMDO-nya secara blak-blakan pakai angka progres aslinya (${ctx.todayCount}/${ctx.targetCount} soal) dan sisa H-${ctx.daysToUtbk}.
+- Tetap punya tujuan BAIK yang jelas: sentil soal ingin membanggakan orang tuanya ("${ctx.anchorHeadline}") lalu PAKSA langsung klik mulai 3 soal pemanasan sekarang juga! JANGAN pernah menghina harga dirinya sebagai manusia atau membuatnya putus asa — fokus menampar kemalasan biar langsung melek & bertindak.`
+      : ctx.tone === 'strict'
+        ? `- Gaya KERAS & STRICT: tegas tanpa basa-basi, tampar realita angka progres dan sisa waktu UTBK, ingatkan ortu, lalu arahkan langsung ke 3 soal pemanasan.`
+        : ctx.tone === 'heartfelt'
+          ? `- Gaya MENYENTUH HATI: hangat, jujur, menyentuh hati soal perjuangan membanggakan orang tua dan memecah rasa kosong, lalu ajak mulai 3 soal ringan.`
+          : `- Gaya CAMPURAN (Tegas Realistis + Menyentuh Hati Orang Tua): tegas menyadarkan fakta + menyentuh hati soal membanggakan orang tua, dan SELALU tutup dengan ajakan super ringan (mulai 3 soal pemanasan sekarang).`;
+
   try {
-    const prompt = `Kamu adalah partner akuntabilitas pribadi Faisal yang jujur, tegas, hangat, dan menyentuh hati (BUKAN robot motivasi klise!).
+    const prompt = `Kamu adalah partner akuntabilitas pribadi Faisal yang jujur dan tidak pernah klise!
 Konteks REAL-TIME Faisal sekarang:
 - Jam sekarang: ${ctx.wibHour}:00 WIB (${ctx.isSunday ? 'HARI MINGGU - Fokus Evaluasi & Susun Rencana' : 'Hari Drill'})
 - Progres hari ini: ${ctx.todayCount} / ${ctx.targetCount} soal
@@ -465,14 +627,14 @@ Konteks REAL-TIME Faisal sekarang:
 - Jangkar Hati (Tujuan Orang Tua & PTN milik Faisal sendiri):
   Headline: "${ctx.anchorHeadline}"
   Alasan pribadi: ${ctx.anchorReasons.map((r, i) => `${i + 1}. ${r}`).join(' | ')}
-- Preferensi gaya: ${ctx.tone} | Tingkat ketegasan saat ini: Level ${toneLevel}/3 (1=tegas singkat, 2=tegur realita tajam, 3=tamparan halus menyentuh hati soal membanggakan orang tua & memecah rasa kosong)
-${ctx.userMoodMessage ? `- Faisal BARU SAJA curhat di Telegram: "${ctx.userMoodMessage}" -> Balas langsung perasaan dia dengan empati tajam, sadarkan soal orang tuanya, lalu arahkan ke 3 soal pemanasan 3 menit!` : ''}
+- Preferensi gaya: ${ctx.tone} | Tingkat ketegasan saat ini: Level ${toneLevel}/3
+${ctx.userMoodMessage ? `- Faisal BARU SAJA curhat/minta tamparan di Telegram: "${ctx.userMoodMessage}" -> Balas langsung dengan gaya aktif (${ctx.tone}), sadarkan soal orang tuanya, lalu dorong langsung ke 3 soal pemanasan!` : ''}
 - Hindari mengulang kalimat dari pesan terakhir ini: ${ctx.recentSnippets.slice(-5).join(' || ') || 'belum ada'}
 
 ATURAN KETAT:
-- Bahasa Indonesia santai ("Sal", "lu/kamu" natural kayak kakak/mentor deket yang peduli banget).
-- JANGAN toxic/menghina, tapi TEGAS menyadarkan fakta + menyentuh hati soal membanggakan orang tua, dan SELALU tutup dengan ajakan super ringan (cukup klik mulai 3 soal pemanasan sekarang).
-- pushTitle <= 55 karakter, pushBody <= 125 karakter.
+- Bahasa Indonesia santai ("Sal", "lu" natural).
+${toneDirective}
+- pushTitle <= 55 karakter, pushBody <= 135 karakter.
 - telegramMessage pakai HTML sederhana (<b>, <i>) maksimal 4-5 kalimat pendek yang nampol.
 - Kembalikan HANYA JSON valid:
 {

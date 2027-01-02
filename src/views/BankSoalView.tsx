@@ -375,15 +375,19 @@ export const BankSoalView: React.FC<BankSoalViewProps> = ({ onStartResourceDrill
       }
 
       if (!blob && res.driveFileId) {
-        if (res.driveWebLink && !driveAccessToken) {
+        let activeDriveToken = driveAccessToken;
+        if (!activeDriveToken && mode === 'cloud') {
+          activeDriveToken = await connectGoogleDrive();
+        }
+        if (res.driveWebLink && !activeDriveToken) {
           // Open native Google Drive preview link directly if Drive OAuth token not refreshed yet
           setViewerRes(null);
           setViewerLoading(false);
           window.open(res.driveWebLink, '_blank', 'noopener,noreferrer');
           return;
         }
-        if (driveAccessToken) {
-          blob = await downloadFileFromDrive(res.driveFileId, driveAccessToken);
+        if (activeDriveToken) {
+          blob = await downloadFileFromDrive(res.driveFileId, activeDriveToken);
           mime = blob.type || mime;
         }
       }

@@ -323,7 +323,7 @@ export const SettingsView: React.FC = () => {
                     {mode === 'cloud'
                       ? cloudSyncStatus === 'error'
                         ? `⚠ Firestore ditolak (${cloudSyncError || 'permission-denied'}) — cek tab Rules di Firebase Console.`
-                        : 'Firestore Spark & sinkronisasi iPhone ↔ Laptop aktif (v2.6).'
+                        : 'Firestore Spark & sinkronisasi iPhone ↔ Laptop aktif (v2.7).'
                       : isFirebaseConfigured
                         ? 'Masuk dengan faisalworkwithai@gmail.com untuk sinkronisasi + Drive 5 TB.'
                         : 'Tambahkan env VITE_FIREBASE_* di Vercel untuk mengaktifkan sinkronisasi cloud & notifikasi tiap jam.'}
@@ -412,8 +412,9 @@ export const SettingsView: React.FC = () => {
                 onChange={(e) => setAnchorTone(e.target.value as NudgeTone)}
                 className="apple-field"
               >
-                <option value="balanced">Campuran — Tegas Realistis + Menyentuh Hati Orang Tua</option>
+                <option value="brutal">Brutal / Tampar Kasar — Bahasa Kasar Biar Melek &amp; Langsung Gerak</option>
                 <option value="strict">Keras &amp; Strict — Tegur Langsung Tanpa Basa-Basi</option>
+                <option value="balanced">Campuran — Tegas Realistis + Menyentuh Hati Orang Tua</option>
                 <option value="heartfelt">Menyentuh Hati — Hangat, Jujur, &amp; Mengingatkan Ortu</option>
               </select>
             </div>
@@ -483,7 +484,7 @@ export const SettingsView: React.FC = () => {
             <div style={{ borderTop: '0.5px solid var(--separator)' }} className="pt-3.5 space-y-2.5">
               <div className="flex items-center gap-2 font-semibold text-[0.9375rem]">
                 <Send size={16} style={{ color: 'var(--accent)' }} />
-                <span>Telegram Bot Accountability (Bisa Balas /kosong &amp; /status!)</span>
+                <span>Telegram Bot AI Gemini (Chat Bebas, Foto Soal, /tampar &amp; /status!)</span>
               </div>
               <div className="min-w-0">
                 <label htmlFor="tg-chat" className="block text-[0.8125rem] font-medium mb-1" style={{ color: 'var(--label-2)' }}>

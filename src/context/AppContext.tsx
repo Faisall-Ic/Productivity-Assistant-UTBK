@@ -24,6 +24,7 @@ import {
 import {
   clearDriveAccessToken,
   deleteFileFromDrive,
+  fetchSilentServerDriveToken,
   getDriveAccessToken,
   saveDriveAccessToken,
 } from '../lib/googleDrive';
@@ -547,7 +548,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? rawAnchor.reasons.map((r) => String(r).trim().slice(0, 300)).filter(Boolean).slice(0, 10)
             : [],
           tone:
-            rawAnchor?.tone === 'strict' || rawAnchor?.tone === 'heartfelt' || rawAnchor?.tone === 'balanced'
+            rawAnchor?.tone === 'strict' ||
+            rawAnchor?.tone === 'brutal' ||
+            rawAnchor?.tone === 'heartfelt' ||
+            rawAnchor?.tone === 'balanced'
               ? rawAnchor.tone
               : 'balanced',
         },
@@ -648,12 +652,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
+  const refreshDriveTokenSilently = useCallback(async (): Promise<string | null> => {
+    if (!user) return null;
+    const cached = getDriveAccessToken();
+    if (cached) {
+      setDriveAccessToken(cached);
+      return cached;
+    }
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetchSilentServerDriveToken(idToken);
+      if (res.accessToken) {
+        setDriveAccessToken(res.accessToken);
+        return res.accessToken;
+      }
+    } catch {
+      // silent fallback
+    }
+    return null;
+  }, [user]);
+
+  // Auto-keep Google Drive 5 TB connected silently across refreshes, tabs & sessions for faisalworkwithai@gmail.com
+  useEffect(() => {
+    if (!isCloud || !user) return;
+    void refreshDriveTokenSilently();
+
+    const intervalId = window.setInterval(() => {
+      void refreshDriveTokenSilently();
+    }, 45 * 60_000);
+
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshDriveTokenSilently();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [isCloud, user, refreshDriveTokenSilently]);
+
   const connectGoogleDrive = useCallback(async (): Promise<string | null> => {
+    const silent = await refreshDriveTokenSilently();
+    if (silent) return silent;
     if (auth) {
       return signInGoogle();
     }
     return null;
-  }, [signInGoogle]);
+  }, [refreshDriveTokenSilently, signInGoogle]);
 
   const signOutUser = useCallback(async () => {
     clearDriveAccessToken();

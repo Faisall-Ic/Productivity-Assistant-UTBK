@@ -11,8 +11,8 @@ const ROOT_FOLDER_NAME = 'Faisal UTBK Bank Soal';
 
 export function saveDriveAccessToken(token: string, expiresInSeconds = 3300): void {
   try {
-    sessionStorage.setItem(DRIVE_TOKEN_KEY, token);
-    sessionStorage.setItem(DRIVE_EXPIRES_KEY, String(Date.now() + expiresInSeconds * 1000));
+    localStorage.setItem(DRIVE_TOKEN_KEY, token);
+    localStorage.setItem(DRIVE_EXPIRES_KEY, String(Date.now() + expiresInSeconds * 1000));
   } catch {
     // ignore storage errors
   }
@@ -20,9 +20,11 @@ export function saveDriveAccessToken(token: string, expiresInSeconds = 3300): vo
 
 export function getDriveAccessToken(): string | null {
   try {
-    const token = sessionStorage.getItem(DRIVE_TOKEN_KEY);
-    const exp = Number(sessionStorage.getItem(DRIVE_EXPIRES_KEY) || 0);
-    if (!token || Date.now() >= exp) return null;
+    const token = localStorage.getItem(DRIVE_TOKEN_KEY) || sessionStorage.getItem(DRIVE_TOKEN_KEY);
+    const exp = Number(
+      localStorage.getItem(DRIVE_EXPIRES_KEY) || sessionStorage.getItem(DRIVE_EXPIRES_KEY) || 0
+    );
+    if (!token || Date.now() >= exp - 60_000) return null;
     return token;
   } catch {
     return null;
@@ -31,10 +33,47 @@ export function getDriveAccessToken(): string | null {
 
 export function clearDriveAccessToken(): void {
   try {
+    localStorage.removeItem(DRIVE_TOKEN_KEY);
+    localStorage.removeItem(DRIVE_EXPIRES_KEY);
     sessionStorage.removeItem(DRIVE_TOKEN_KEY);
     sessionStorage.removeItem(DRIVE_EXPIRES_KEY);
   } catch {
     // ignore
+  }
+}
+
+/**
+ * Silently requests a fresh Google Drive access token from `/api/drive-token`
+ * using the verified owner's Firebase ID Token (no Google login popup needed!).
+ */
+export async function fetchSilentServerDriveToken(
+  firebaseIdToken: string
+): Promise<{ configured: boolean; accessToken?: string; expiresIn?: number }> {
+  try {
+    const res = await fetch('/api/drive-token', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${firebaseIdToken}`,
+        'Content-Type': 'application/json',
+      },
+    });
+    if (!res.ok) return { configured: false };
+    const data = (await res.json()) as {
+      configured?: boolean;
+      accessToken?: string;
+      expiresIn?: number;
+    };
+    if (data.configured && data.accessToken) {
+      saveDriveAccessToken(data.accessToken, data.expiresIn || 3300);
+      return {
+        configured: true,
+        accessToken: data.accessToken,
+        expiresIn: data.expiresIn || 3300,
+      };
+    }
+    return { configured: Boolean(data.configured) };
+  } catch {
+    return { configured: false };
   }
 }
 
