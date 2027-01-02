@@ -161,7 +161,7 @@ export async function checkAiConnection(idToken: string | null): Promise<{
       return {
         ok: true,
         source: 'vercel_env',
-        message: `Server AI Vercel aktif (${data.model || 'gemini-2.5-flash'}) — siap dipakai di iPhone & laptop!`,
+        message: `Server AI Vercel aktif (${data.model || 'gemini-flash-latest'}) — siap dipakai di iPhone & laptop!`,
       };
     }
     if (res.status !== 404) {
@@ -210,7 +210,6 @@ async function callDirectGeminiLocalDev(
   payload: Record<string, unknown>,
   apiKey: string
 ): Promise<unknown> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
   const isText = payload.action === 'follow_up';
   const parts: Array<Record<string, unknown>> = [];
 
@@ -231,21 +230,44 @@ async function callDirectGeminiLocalDev(
       : `Jalankan tugas AI UTBK V2 berikut dan kembalikan HANYA JSON valid sesuai skema yang dibutuhkan oleh action "${String(payload.action)}". Data input: ${JSON.stringify({ ...payload, imageBase64: undefined, pageImages: undefined })}. Pastikan setiap soal punya options A-E, correctOption, hint, explanationMarkdown dengan LaTeX $...$, dan untuk escalate_3_levels wajib 3 soal (Level 1 Ubah Angka, Level 2 Ubah Sedikit, Level 3 Ubah Banyak HOTS).`,
   });
 
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts }],
-      generationConfig: {
-        temperature: 0.35,
-        ...(isText ? {} : { responseMimeType: 'application/json' }),
-      },
-    }),
-  });
-  if (!res.ok) throw new Error(`Gemini lokal error (${res.status}).`);
-  const json = await res.json();
-  const raw = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  return isText ? { answerMarkdown: raw } : safeParseLocalJson(raw);
+  const candidates = [
+    'gemini-flash-latest',
+    'gemini-3-flash-preview',
+    'gemini-3.5-flash-lite',
+    'gemini-2.5-flash-lite',
+  ];
+  let lastStatus = 0;
+
+  for (const model of candidates) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts }],
+        generationConfig: {
+          temperature: 0.35,
+          ...(isText ? {} : { responseMimeType: 'application/json' }),
+        },
+      }),
+    });
+    if (res.status === 404) {
+      lastStatus = 404;
+      continue;
+    }
+    if (!res.ok) throw new Error(`Gemini lokal error (${res.status}).`);
+    const json = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
+    };
+    const resParts = json?.candidates?.[0]?.content?.parts ?? [];
+    const answerParts = resParts.filter((p) => typeof p.text === 'string' && !p.thought);
+    const raw = (answerParts.length > 0 ? answerParts : resParts)
+      .map((p) => p.text || '')
+      .join('')
+      .trim();
+    return isText ? { answerMarkdown: raw } : safeParseLocalJson(raw);
+  }
+  throw new Error(`Gemini lokal error (${lastStatus || 404}): tidak ada model Flash yang tersedia.`);
 }
 
 export async function callAiV2<T>(

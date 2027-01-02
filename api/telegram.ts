@@ -1,11 +1,11 @@
 /**
- * Interactive Telegram Bot Webhook (`POST /api/telegram`) — Powered by Gemini 2.5 Flash!
+ * Interactive Telegram Bot Webhook (`POST /api/telegram`) — Powered by Gemini Flash AI!
  * Capabilities:
  * - /start            -> shows Faisal's Chat ID & command guide
  * - /status           -> shows live Firestore drill progress & H-xx UTBK
  * - /kosong, /tampar  -> instant accountability slap (respects Brutal/Strict/Balanced/Heartfelt tone) + 1-tap 3-Soal Micro-Start
  * - /reset            -> clears multi-turn Gemini chat memory on Telegram
- * - ANY text or photo -> full Gemini 2.5 Flash AI Tutor & Accountability Chat with persistent memory + Vision!
+ * - ANY text or photo -> full Gemini Flash AI Tutor & Accountability Chat with persistent memory + Vision!
  */
 import { metric } from '@vercel/functions';
 import {
@@ -50,6 +50,7 @@ export async function POST(request: Request): Promise<Response> {
   const startedAt = performance.now();
   let commandTag = 'ai_chat';
   let outcome = 'success';
+  let chatId = '';
 
   try {
     const secret = process.env.TELEGRAM_WEBHOOK_SECRET;
@@ -60,7 +61,7 @@ export async function POST(request: Request): Promise<Response> {
 
     const update = (await request.json()) as TelegramUpdate;
     const msg = update.message;
-    const chatId = msg?.chat?.id ? String(msg.chat.id) : '';
+    chatId = msg?.chat?.id ? String(msg.chat.id) : '';
     const text = (msg?.text || msg?.caption || '').trim();
     const photos = Array.isArray(msg?.photo) ? msg.photo : [];
     const hasPhoto = photos.length > 0;
@@ -77,7 +78,7 @@ export async function POST(request: Request): Promise<Response> {
       commandTag = 'start';
       await sendTelegramMessage(
         chatId,
-        `<b>Halo Faisal!</b>\n\nBot AI UTBK & Partner Akuntabilitas kamu (Gemini 2.5 Flash) sudah aktif.\n\n<b>Chat ID kamu:</b> <code>${chatId}</code>\n\n<b>Yang bisa kamu lakukan di sini:</b>\n• <b>Chat bebas &amp; kirim foto soal</b> — langsung dibalas Gemini AI (ingat konteks obrolan!)\n• <code>/tampar</code> atau <code>/kosong</code> — minta tamparan langsung + tombol 3 soal pemanasan\n• <code>/status</code> — cek progres soal hari ini\n• <code>/reset</code> — bersihkan memori obrolan AI`,
+        `<b>Halo Faisal!</b>\n\nBot AI UTBK &amp; Partner Akuntabilitas kamu (Gemini AI) sudah aktif.\n\n<b>Chat ID kamu:</b> <code>${chatId}</code>\n\n<b>Yang bisa kamu lakukan di sini:</b>\n• <b>Chat bebas &amp; kirim foto soal</b> — langsung dibalas Gemini AI (ingat konteks obrolan!)\n• <code>/tampar</code> atau <code>/kosong</code> — minta tamparan langsung + tombol 3 soal pemanasan\n• <code>/status</code> — cek progres soal hari ini\n• <code>/reset</code> — bersihkan memori obrolan AI`,
         '🚀 Buka Faisal UTBK Assistant',
         APP_PUBLIC_URL
       );
@@ -199,7 +200,7 @@ export async function POST(request: Request): Promise<Response> {
       return Response.json({ ok: true });
     }
 
-    // FULL INTERACTIVE GEMINI 2.5 FLASH AI CHAT (TEXT + PHOTO VISION + MEMORY!)
+    // FULL INTERACTIVE GEMINI FLASH AI CHAT (TEXT + PHOTO VISION + MEMORY!)
     commandTag = hasPhoto ? 'ai_photo' : 'ai_chat';
     await sendTelegramChatAction(chatId, 'typing');
 
@@ -233,7 +234,7 @@ export async function POST(request: Request): Promise<Response> {
           ? `Gaya akuntabilitas aktif Faisal: STRICT. Tegas dan blak-blakan kalau dia mulai menunda, tapi cerdas dan jelas saat mengajar soal.`
           : `Gaya akuntabilitas aktif Faisal: ${tone}. Jujur, tegas tapi peduli, menyentuh hati soal orang tua saat dia mulai goyah, dan jelas saat mengajar soal.`;
 
-    const systemInstruction = `Kamu adalah Asisten AI Pribadi Faisal di Telegram (ditenagai Gemini 2.5 Flash) sekaligus Tutor UTBK-SNBT 2027 dan Partner Akuntabilitasnya.
+    const systemInstruction = `Kamu adalah Asisten AI Pribadi Faisal di Telegram (ditenagai Gemini AI) sekaligus Tutor UTBK-SNBT 2027 dan Partner Akuntabilitasnya.
 
 Konteks REAL-TIME Faisal hari ini:
 - Jam sekarang: ${String(wibHour).padStart(2, '0')}:00 WIB (${isSunday ? 'Hari Minggu - Evaluasi' : 'Hari Drill'})
@@ -293,7 +294,19 @@ ATURAN JAWABAN DI TELEGRAM:
   } catch (err) {
     console.error('Error in /api/telegram:', err);
     outcome = 'error';
-    return Response.json({ ok: false }, { status: 500 });
+    if (chatId) {
+      const reason = err instanceof Error ? err.message.slice(0, 140) : 'Error server AI';
+      try {
+        await sendTelegramMessage(
+          chatId,
+          `Maaf Sal, balasan Gemini AI gagal diproses sementara.\n\n<i>Detail:</i> <code>${reason.replace(/[<>&]/g, '')}</code>\n\nCoba kirim ulang pesanmu sebentar lagi.`
+        );
+      } catch {
+        // ignore secondary send error
+      }
+    }
+    // Always return HTTP 200 to Telegram for parsed updates so Telegram never loops retries on transient errors
+    return Response.json({ ok: true, handledError: true });
   } finally {
     metric('telegram_webhook.requests', 1, { outcome, command: commandTag });
     metric('telegram_webhook.duration_ms', Math.round(performance.now() - startedAt));

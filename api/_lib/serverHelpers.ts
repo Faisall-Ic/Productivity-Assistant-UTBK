@@ -1,15 +1,193 @@
 /**
  * Shared zero-bloat server helpers for Vercel Fluid Compute functions:
- * - Safe AI JSON parser & Gemini 2.5 Flash caller
+ * - Self-healing Gemini Flash caller (auto-fallback + live model discovery on 404)
  * - Lightweight Google Service Account JWT + Firestore REST API client
  * - Telegram Bot API + Apple/Web Push (VAPID) delivery
  * - Adaptive Accountability Nudge writer with deterministic No-AI fallback
  */
 import crypto from 'node:crypto';
+import { metric } from '@vercel/functions';
 
-export const GEMINI_MODEL = 'gemini-2.5-flash';
+export const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-flash-latest';
 export const APP_PUBLIC_URL =
   process.env.APP_PUBLIC_URL || 'https://faisal-productivity-assistant.vercel.app';
+
+const DEFAULT_GEMINI_CANDIDATES = [
+  'gemini-flash-latest',
+  'gemini-3-flash-preview',
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+];
+
+let cachedWorkingGeminiModel: string | null = null;
+
+interface GeminiApiResponse {
+  candidates?: Array<{
+    content?: {
+      parts?: Array<{ text?: string; thought?: boolean }>;
+    };
+  }>;
+}
+
+function extractGeminiText(json: GeminiApiResponse): string {
+  const parts = json.candidates?.[0]?.content?.parts ?? [];
+  const answerParts = parts.filter((p) => typeof p.text === 'string' && !p.thought);
+  const selected =
+    answerParts.length > 0
+      ? answerParts
+      : parts.filter((p) => typeof p.text === 'string');
+  return selected
+    .map((p) => p.text || '')
+    .join('')
+    .trim();
+}
+
+function isModelNotFoundError(status: number, detail: string): boolean {
+  if (status === 404) return true;
+  if (status === 400) {
+    return /not found|not supported|no longer available|invalid model/i.test(detail);
+  }
+  return false;
+}
+
+function scoreDiscoveredModel(modelId: string): number {
+  const id = modelId.toLowerCase();
+  if (
+    /embedding|imagen|veo|tts|audio|live|robotics|computer-use|aqa|image|gemma|learnlm|nano|bisect/i.test(
+      id
+    )
+  ) {
+    return -1000;
+  }
+  if (!id.startsWith('gemini-')) return -1000;
+  let score = 0;
+  if (id === 'gemini-flash-latest') score += 500;
+  if (id.includes('flash')) score += 200;
+  if (!id.includes('lite')) score += 30;
+  if (!id.includes('exp') && !id.includes('preview')) score += 25;
+  const verMatch = id.match(/gemini-(\d+)(?:\.(\d+))?/);
+  if (verMatch) {
+    score += Number(verMatch[1]) * 40 + Number(verMatch[2] || 0) * 8;
+  }
+  return score;
+}
+
+async function discoverAvailableGeminiModels(apiKey: string): Promise<string[]> {
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=100`
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+    };
+    return (data.models ?? [])
+      .filter((m) => (m.supportedGenerationMethods ?? []).includes('generateContent'))
+      .map((m) => String(m.name || '').replace(/^models\//, ''))
+      .filter((id) => scoreDiscoveredModel(id) > 0)
+      .sort((a, b) => scoreDiscoveredModel(b) - scoreDiscoveredModel(a));
+  } catch {
+    return [];
+  }
+}
+
+async function callGeminiEndpoint(
+  apiKey: string,
+  body: Record<string, unknown>,
+  label: string
+): Promise<{ json: GeminiApiResponse; model: string }> {
+  const startedAt = performance.now();
+  const tried = new Set<string>();
+  const queue: string[] = [];
+
+  const enqueue = (m?: string | null) => {
+    const clean = (m || '').trim().replace(/^models\//, '');
+    if (clean && !tried.has(clean) && !queue.includes(clean)) {
+      queue.push(clean);
+    }
+  };
+
+  enqueue(process.env.GEMINI_MODEL);
+  enqueue(cachedWorkingGeminiModel);
+  for (const m of DEFAULT_GEMINI_CANDIDATES) enqueue(m);
+
+  let discovered = false;
+  let lastError = 'Tidak ada model Gemini yang tersedia untuk API key ini.';
+
+  while (queue.length > 0 || !discovered) {
+    if (queue.length === 0 && !discovered) {
+      discovered = true;
+      const liveModels = await discoverAvailableGeminiModels(apiKey);
+      for (const m of liveModels.filter((id) => !tried.has(id)).slice(0, 5)) {
+        enqueue(m);
+      }
+      if (queue.length === 0) break;
+    }
+
+    const model = queue.shift()!;
+    if (tried.has(model)) continue;
+    tried.add(model);
+
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }
+    );
+
+    if (res.ok) {
+      cachedWorkingGeminiModel = model;
+      const json = (await res.json()) as GeminiApiResponse;
+      metric('gemini.calls', 1, { outcome: 'success', model });
+      metric('gemini.duration_ms', Math.round(performance.now() - startedAt), { model });
+      return { json, model };
+    }
+
+    const detail = await res.text().catch(() => '');
+    lastError = `${label} (${res.status} · ${model}): ${detail.slice(0, 400)}`;
+
+    if (isModelNotFoundError(res.status, detail)) {
+      // If Google's 404 message recommends a replacement model, prioritize it immediately
+      const hintMatch = detail.match(/use\s+models\/([a-zA-Z0-9._-]+)/i);
+      if (hintMatch?.[1] && !tried.has(hintMatch[1])) {
+        queue.unshift(hintMatch[1]);
+      }
+      if (cachedWorkingGeminiModel === model) {
+        cachedWorkingGeminiModel = null;
+      }
+      continue;
+    }
+
+    metric('gemini.calls', 1, { outcome: 'error', model });
+    metric('gemini.duration_ms', Math.round(performance.now() - startedAt), { model });
+    throw new Error(lastError);
+  }
+
+  metric('gemini.calls', 1, { outcome: 'error', model: 'none_available' });
+  metric('gemini.duration_ms', Math.round(performance.now() - startedAt), {
+    model: 'none_available',
+  });
+  throw new Error(lastError);
+}
+
+export async function pingGeminiModel(): Promise<{ ok: boolean; model: string }> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY belum disetel di Vercel Environment Variables.');
+  }
+  const { model } = await callGeminiEndpoint(
+    apiKey,
+    {
+      contents: [{ role: 'user', parts: [{ text: 'Balas tepat satu kata: OK' }] }],
+      generationConfig: { temperature: 0, maxOutputTokens: 64 },
+    },
+    'Gemini Ping error'
+  );
+  return { ok: true, model };
+}
 
 export function safeParseAiJson(raw: string): unknown {
   const cleaned = raw
@@ -81,28 +259,18 @@ export async function callGeminiJson(
   }
 
   const runOnce = async (temp: number) => {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
+    const { json } = await callGeminiEndpoint(
+      apiKey,
       {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts }],
-          generationConfig: {
-            temperature: temp,
-            responseMimeType: 'application/json',
-          },
-        }),
-      }
+        contents: [{ role: 'user', parts }],
+        generationConfig: {
+          temperature: temp,
+          responseMimeType: 'application/json',
+        },
+      },
+      'Gemini API error'
     );
-    if (!res.ok) {
-      const detail = await res.text().catch(() => '');
-      throw new Error(`Gemini API error (${res.status}): ${detail.slice(0, 180)}`);
-    }
-    const json = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const text = json.candidates?.[0]?.content?.parts?.[0]?.text;
+    const text = extractGeminiText(json);
     if (!text) throw new Error('Gemini mengembalikan respons kosong.');
     return safeParseAiJson(text);
   };
@@ -126,24 +294,15 @@ export async function callGeminiText(
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY belum disetel di Vercel Environment Variables.');
   }
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
+  const { json } = await callGeminiEndpoint(
+    apiKey,
     {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts }],
-        generationConfig: { temperature },
-      }),
-    }
+      contents: [{ role: 'user', parts }],
+      generationConfig: { temperature },
+    },
+    'Gemini API error'
   );
-  if (!res.ok) {
-    throw new Error(`Gemini API error (${res.status}).`);
-  }
-  const json = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
-  return json.candidates?.[0]?.content?.parts?.[0]?.text || 'Maaf, AI tidak mengembalikan jawaban.';
+  return extractGeminiText(json) || 'Maaf, AI tidak mengembalikan jawaban.';
 }
 
 export interface GeminiContentTurn {
@@ -160,30 +319,18 @@ export async function callGeminiChat(
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY belum disetel di Vercel Environment Variables.');
   }
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
+  const { json } = await callGeminiEndpoint(
+    apiKey,
     {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemInstruction }] },
-        contents,
-        generationConfig: { temperature, maxOutputTokens: 2048 },
-      }),
-    }
+      systemInstruction: { parts: [{ text: systemInstruction }] },
+      contents,
+      generationConfig: { temperature, maxOutputTokens: 4096 },
+    },
+    'Gemini Chat error'
   );
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new Error(`Gemini Chat error (${res.status}): ${detail.slice(0, 160)}`);
-  }
-  const json = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
   return (
-    json.candidates?.[0]?.content?.parts
-      ?.map((p) => p.text || '')
-      .join('')
-      .trim() || 'Maaf, Gemini tidak mengembalikan balasan. Coba kirim ulang pesan kamu.'
+    extractGeminiText(json) ||
+    'Maaf, Gemini tidak mengembalikan balasan. Coba kirim ulang pesan kamu.'
   );
 }
 

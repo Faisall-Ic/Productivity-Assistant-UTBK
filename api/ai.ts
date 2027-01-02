@@ -2,7 +2,7 @@ import { metric } from '@vercel/functions';
 import {
   callGeminiJson,
   callGeminiText,
-  GEMINI_MODEL,
+  pingGeminiModel,
   verifyOwnerToken,
 } from './_lib/serverHelpers.js';
 
@@ -94,8 +94,9 @@ export async function POST(request: Request): Promise<Response> {
     actionTag = payload.action || 'unknown';
 
     if (actionTag === 'ping') {
+      const live = await pingGeminiModel();
       metric('ai_v2.requests', 1, { outcome: 'success', action: actionTag });
-      return Response.json({ ok: true, model: GEMINI_MODEL, source: 'vercel_env' });
+      return Response.json({ ok: true, model: live.model, source: 'vercel_env' });
     }
 
     // -------------------------------------------------------------------------
