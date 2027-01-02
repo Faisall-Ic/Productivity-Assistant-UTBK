@@ -165,6 +165,7 @@ interface AppContextValue {
   authError: string | null;
   cloudSyncStatus: 'idle' | 'connected' | 'error';
   cloudSyncError: string | null;
+  cloudDocKeys: string[];
   usingLocalFallback: boolean;
   driveAccessToken: string | null;
 
@@ -249,6 +250,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [authError, setAuthError] = useState<string | null>(null);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<'idle' | 'connected' | 'error'>('idle');
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const [cloudDocKeys, setCloudDocKeys] = useState<string[]>([]);
   const [usingLocalFallback, setUsingLocalFallback] = useState<boolean>(!isFirebaseConfigured);
   const [driveAccessToken, setDriveAccessToken] = useState<string | null>(() => getDriveAccessToken());
 
@@ -321,6 +323,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!isCloud || !user || !db) {
       setCloudSyncStatus('idle');
       setCloudSyncError(null);
+      setCloudDocKeys([]);
       return;
     }
     const uid = user.uid;
@@ -335,7 +338,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setCloudSyncStatus('connected');
           setCloudSyncError(null);
           if (snap.exists()) {
-            const data = snap.data() as Partial<UserProfile>;
+            const rawObj = snap.data() as Record<string, unknown>;
+            setCloudDocKeys(Object.keys(rawObj));
+            const data = rawObj as Partial<UserProfile>;
             const defaults = createDefaultProfile(
               (user.email || ALLOWED_EMAIL).toLowerCase(),
               user.displayName || 'Faisal'
@@ -548,10 +553,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         },
         telegramChatId: String(patch.telegramChatId ?? prevProfile.telegramChatId ?? '').trim().slice(0, 64),
         webPushSubscriptions: cleanSubs,
-        lastActiveAt: String(patch.lastActiveAt ?? prevProfile.lastActiveAt ?? ''),
-        lastNudgeAt: String(patch.lastNudgeAt ?? prevProfile.lastNudgeAt ?? ''),
+        lastActiveAt:
+          typeof (patch.lastActiveAt ?? prevProfile.lastActiveAt) === 'string' &&
+          /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(String(patch.lastActiveAt ?? prevProfile.lastActiveAt))
+            ? String(patch.lastActiveAt ?? prevProfile.lastActiveAt).slice(0, 40)
+            : '',
+        lastNudgeAt:
+          typeof (patch.lastNudgeAt ?? prevProfile.lastNudgeAt) === 'string' &&
+          /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(String(patch.lastNudgeAt ?? prevProfile.lastNudgeAt))
+            ? String(patch.lastNudgeAt ?? prevProfile.lastNudgeAt).slice(0, 40)
+            : '',
         recentNudgeSnippets: Array.isArray(patch.recentNudgeSnippets ?? prevProfile.recentNudgeSnippets)
-          ? (patch.recentNudgeSnippets ?? prevProfile.recentNudgeSnippets).slice(-20)
+          ? (patch.recentNudgeSnippets ?? prevProfile.recentNudgeSnippets)
+              .map((s) => String(s).slice(0, 500))
+              .slice(-20)
           : [],
         updatedAt: new Date().toISOString(),
       };
@@ -568,7 +583,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 ),
               12000
             );
-            setDoc(doc(db!, 'users', user.uid), merged, { merge: true })
+            // Full clean write (no merge: true) so stale/server-only keys can never trip hasOnly rules
+            setDoc(doc(db!, 'users', user.uid), merged)
               .then(() => {
                 window.clearTimeout(timer);
                 resolve();
@@ -1121,6 +1137,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     authError,
     cloudSyncStatus,
     cloudSyncError,
+    cloudDocKeys,
     usingLocalFallback,
     driveAccessToken,
     signInGoogle,

@@ -42,6 +42,7 @@ export const SettingsView: React.FC = () => {
     user,
     cloudSyncStatus,
     cloudSyncError,
+    cloudDocKeys,
     logicalToday,
     profile,
     todayProgress,
@@ -173,14 +174,14 @@ export const SettingsView: React.FC = () => {
     let subDebug = '';
     try {
       const sub = await subscribeWebPush(undefined, updateStep);
-      subDebug = `endpoint=${sub.endpoint.slice(0, 32)}..., len=${sub.endpoint.length}`;
+      subDebug = `endpoint=${sub.endpoint.slice(0, 32)}..., len=${sub.endpoint.length}, p256=${sub.p256dh.length}, auth=${sub.auth.length}`;
       updateStep('4/4 Menyimpan perangkat ke Firestore...');
       await saveWebPushSubscription(sub);
       setPushStep(null);
       setPushStatus(`✓ Notifikasi Web Push aktif di perangkat "${sub.deviceLabel}"!`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal mengaktifkan Web Push.';
-      const diag = `[v2.5 · step=${currentStep} · email=${user?.email || 'none'} · sync=${cloudSyncStatus}${cloudSyncError ? ` (${cloudSyncError})` : ''}${subDebug ? ` · ${subDebug}` : ''}]`;
+      const diag = `[v2.6 · step=${currentStep} · email=${user?.email || 'none'} · sync=${cloudSyncStatus}${cloudSyncError ? ` (${cloudSyncError})` : ''} · keys=${cloudDocKeys.length > 0 ? cloudDocKeys.join(',') : 'none'}${subDebug ? ` · ${subDebug}` : ''}]`;
       setPushStep(null);
       setPushStatus(`${msg} ${diag}`);
     } finally {
@@ -322,7 +323,7 @@ export const SettingsView: React.FC = () => {
                     {mode === 'cloud'
                       ? cloudSyncStatus === 'error'
                         ? `⚠ Firestore ditolak (${cloudSyncError || 'permission-denied'}) — cek tab Rules di Firebase Console.`
-                        : 'Firestore Spark & sinkronisasi iPhone ↔ Laptop aktif (v2.5).'
+                        : 'Firestore Spark & sinkronisasi iPhone ↔ Laptop aktif (v2.6).'
                       : isFirebaseConfigured
                         ? 'Masuk dengan faisalworkwithai@gmail.com untuk sinkronisasi + Drive 5 TB.'
                         : 'Tambahkan env VITE_FIREBASE_* di Vercel untuk mengaktifkan sinkronisasi cloud & notifikasi tiap jam.'}

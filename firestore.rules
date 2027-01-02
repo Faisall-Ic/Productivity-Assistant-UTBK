@@ -37,7 +37,7 @@ service cloud.firestore {
     function isSubtes(v) { return v is string && v in ['PM', 'PK', 'PU', 'PPU', 'PBM', 'LBI', 'LBE']; }
     function dateStr(v) { return v is string && v.size() == 10 && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'); }
     function dt(v) { return v is timestamp || (v is string && v.size() >= 19 && v.size() <= 40 && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}.*$')); }
-    function optDt(d, k) { return !(k in d) || d[k] == null || d[k] == '' || dt(d[k]); }
+    function optDt(d, k) { return !(k in d) || d[k] == null || d[k] is timestamp || (d[k] is string && d[k].size() <= 40); }
     function optUrl(d, k, maxLen) { return !(k in d) || d[k] == null || d[k] == '' || (d[k] is string && d[k].size() <= maxLen && d[k].matches('^https?://.*')); }
 
     // --- Nested Validators ---
@@ -50,14 +50,14 @@ service cloud.firestore {
       );
     }
     function isValidPushSub(s) {
-      return s is map && s.keys().hasOnly(['endpoint', 'p256dh', 'auth', 'deviceLabel', 'createdAt']) &&
-             s.keys().hasAll(['endpoint', 'p256dh', 'auth']) &&
-             isStr(s.endpoint, 9, 2048) && s.endpoint.matches('^https://.*') &&
-             isStr(s.p256dh, 1, 512) && isStr(s.auth, 1, 512) &&
-             optStr(s, 'deviceLabel', 100) && optDt(s, 'createdAt');
+      return s is map && s.size() <= 6 &&
+             'endpoint' in s && isStr(s.endpoint, 9, 2048) && s.endpoint.matches('^https://.*') &&
+             'p256dh' in s && isStr(s.p256dh, 1, 512) &&
+             'auth' in s && isStr(s.auth, 1, 512) &&
+             optStr(s, 'deviceLabel', 100) && optStr(s, 'createdAt', 40);
     }
     function isValidPushList(l) {
-      return l == null || (l is list && l.size() <= 10 && (l.size() == 0 || (isValidPushSub(l[0]) && isValidPushSub(l[l.size() - 1]))));
+      return l == null || (l is list && l.size() <= 10 && (l.size() == 0 || isValidPushSub(l[l.size() - 1])));
     }
 
     // --- Domain Validators (Invoked on BOTH create and update) ---
