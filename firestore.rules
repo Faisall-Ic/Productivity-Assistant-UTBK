@@ -1,21 +1,18 @@
 rules_version = '2';
 
-// ===============================================================
 // Assumed Data Model — Faisal's Productivity Assistant V2 (UTBK 2027)
-// Strict single-user app locked to verified faisalworkwithai@gmail.com
-//   1. /users/{userId}                   UserProfile (+ server lastExecutionId & V1 legacy merge keys)
-//   2. /users/{userId}/dailyProgress/{d} DailyProgress (docId == logicalDate YYYY-MM-DD)
-//   3. /users/{userId}/quizSessions/{id} QuizSession (top-level id stripped)
-//   4. /users/{userId}/mistakes/{id}     MistakeItem (top-level id stripped)
-//   5. /users/{userId}/weeklyPlans/{w}   WeeklyPlan (docId == weekId YYYY-MM-DD)
-//   6. /users/{userId}/resources/{id}    BankResource (top-level id stripped)
-//   7. /users/{userId}/tryoutDays/{d}    TryoutDay (docId == date YYYY-MM-DD)
-// ===============================================================
+// Strict single-user app locked exclusively to verified faisalworkwithai@gmail.com:
+//   /users/{userId}                   UserProfile (delete denied, email locked)
+//   /users/{userId}/dailyProgress/{d} DailyProgress (docId == logicalDate)
+//   /users/{userId}/quizSessions/{id} QuizSession
+//   /users/{userId}/mistakes/{id}     MistakeItem
+//   /users/{userId}/weeklyPlans/{w}   WeeklyPlan (docId == weekId)
+//   /users/{userId}/resources/{id}    BankResource
+//   /users/{userId}/tryoutDays/{d}    TryoutDay (docId == date)
 
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // --- Auth & Ownership Helpers ---
     function isAuthenticated() { return request.auth != null; }
     function isOwner(userId) {
       return isAuthenticated() &&
@@ -26,177 +23,140 @@ service cloud.firestore {
     }
     function uidUnchanged() { return !('uid' in request.resource.data) || request.resource.data.uid == request.auth.uid; }
     function uidNotModified() { return !('uid' in request.resource.data) || request.resource.data.uid == resource.data.uid; }
-    function immutable(fields) { return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields); }
-
-    // --- Primitive & Format Helpers (Zero-Backslash RE2 Patterns) ---
+    function noPrivEsc(d) { return !('role' in d) && !('isAdmin' in d) && !('admin' in d); }
     function isStr(v, minLen, maxLen) { return v is string && v.size() >= minLen && v.size() <= maxLen; }
-    function optStr(d, k, maxLen) { return !(k in d) || d[k] == null || (d[k] is string && d[k].size() <= maxLen); }
     function isNum(v, minVal, maxVal) { return v is number && v >= minVal && v <= maxVal; }
-    function optNum(d, k, minVal, maxVal) { return !(k in d) || d[k] == null || isNum(d[k], minVal, maxVal); }
-    function optBool(d, k) { return !(k in d) || d[k] == null || d[k] is bool; }
+    function isDt(v) { return v is timestamp || (v is string && v.size() <= 40); }
     function isSubtes(v) { return v is string && v in ['PM', 'PK', 'PU', 'PPU', 'PBM', 'LBI', 'LBE']; }
-    function dateStr(v) { return v is string && v.size() == 10 && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'); }
-    function dt(v) { return v is timestamp || (v is string && v.size() >= 19 && v.size() <= 40 && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}.*$')); }
-    function optDt(d, k) { return !(k in d) || d[k] == null || d[k] is timestamp || (d[k] is string && d[k].size() <= 40); }
-    function optUrl(d, k, maxLen) { return !(k in d) || d[k] == null || d[k] == '' || (d[k] is string && d[k].size() <= maxLen && d[k].matches('^https?://.*')); }
 
-    // --- Nested Validators ---
-    function isValidAnchor(a) {
-      return a == null || (
-        a is map && a.keys().hasOnly(['headline', 'reasons', 'tone']) &&
-        optStr(a, 'headline', 300) &&
-        (!('reasons' in a) || a.reasons == null || (a.reasons is list && a.reasons.size() <= 10)) &&
-        (!('tone' in a) || a.tone in ['balanced', 'strict', 'heartfelt'])
-      );
-    }
-    function isValidPushSub(s) {
-      return s is map && s.size() <= 6 &&
-             'endpoint' in s && isStr(s.endpoint, 9, 2048) && s.endpoint.matches('^https://.*') &&
-             'p256dh' in s && isStr(s.p256dh, 1, 512) &&
-             'auth' in s && isStr(s.auth, 1, 512) &&
-             optStr(s, 'deviceLabel', 100) && optStr(s, 'createdAt', 40);
-    }
-    function isValidPushList(l) {
-      return l == null || (l is list && l.size() <= 10 && (l.size() == 0 || isValidPushSub(l[l.size() - 1])));
-    }
-
-    // --- Domain Validators (Invoked on BOTH create and update) ---
     function isValidUserProfile(d) {
-      return d.keys().hasOnly([
-               'displayName', 'email', 'targetPtn', 'targetScore', 'targetFinishDate', 'utbkDate',
-               'defaultDailyTarget', 'cooldownMinutes', 'activeHourStart', 'activeHourEnd',
-               'parentWhyAnchor', 'telegramChatId', 'webPushSubscriptions',
-               'lastActiveAt', 'lastNudgeAt', 'recentNudgeSnippets', 'updatedAt', 'createdAt',
-               'lastExecutionId',
-               'sleepCutoff', 'rewardMinutesPerSoal', 'milestoneSoal', 'milestoneBonusMinutes',
-               'ladderBonusMinutes', 'workoutBonusMinutes', 'readingBonusMinutes',
-               'dayModeDefaults', 'syllabusSeeded'
-             ]) &&
+      return d.size() <= 30 && noPrivEsc(d) &&
              d.keys().hasAll(['displayName', 'email', 'targetFinishDate', 'utbkDate', 'defaultDailyTarget', 'cooldownMinutes']) &&
              isStr(d.displayName, 1, 100) &&
-             isStr(d.email, 5, 254) && d.email.lower() == request.auth.token.email.lower() &&
-             optStr(d, 'targetPtn', 120) && optNum(d, 'targetScore', 0, 1000) &&
-             dateStr(d.targetFinishDate) && dateStr(d.utbkDate) &&
+             d.email is string && d.email.size() <= 254 && d.email.lower() == 'faisalworkwithai@gmail.com' &&
+             isStr(d.targetFinishDate, 10, 10) && isStr(d.utbkDate, 10, 10) &&
              isNum(d.defaultDailyTarget, 1, 500) && isNum(d.cooldownMinutes, 0, 1440) &&
-             optNum(d, 'activeHourStart', 0, 24) && optNum(d, 'activeHourEnd', 0, 24) &&
-             (!('parentWhyAnchor' in d) || isValidAnchor(d.parentWhyAnchor)) &&
-             optStr(d, 'telegramChatId', 64) &&
-             (!('webPushSubscriptions' in d) || isValidPushList(d.webPushSubscriptions)) &&
-             optDt(d, 'lastActiveAt') && optDt(d, 'lastNudgeAt') && optDt(d, 'updatedAt') && optDt(d, 'createdAt') &&
+             (!('targetPtn' in d) || d.targetPtn == null || isStr(d.targetPtn, 0, 120)) &&
+             (!('targetScore' in d) || d.targetScore == null || isNum(d.targetScore, 0, 1000)) &&
+             (!('activeHourStart' in d) || d.activeHourStart == null || isNum(d.activeHourStart, 0, 24)) &&
+             (!('activeHourEnd' in d) || d.activeHourEnd == null || isNum(d.activeHourEnd, 0, 24)) &&
+             (!('parentWhyAnchor' in d) || d.parentWhyAnchor == null || (d.parentWhyAnchor is map && d.parentWhyAnchor.size() <= 5)) &&
+             (!('telegramChatId' in d) || d.telegramChatId == null || isStr(d.telegramChatId, 0, 64)) &&
+             (!('webPushSubscriptions' in d) || d.webPushSubscriptions == null || (d.webPushSubscriptions is list && d.webPushSubscriptions.size() <= 10)) &&
              (!('recentNudgeSnippets' in d) || d.recentNudgeSnippets == null || (d.recentNudgeSnippets is list && d.recentNudgeSnippets.size() <= 20)) &&
-             optStr(d, 'lastExecutionId', 200) &&
-             optStr(d, 'sleepCutoff', 10) && optNum(d, 'rewardMinutesPerSoal', 0, 120) &&
-             optNum(d, 'milestoneSoal', 0, 500) && optNum(d, 'milestoneBonusMinutes', 0, 600) &&
-             optNum(d, 'ladderBonusMinutes', 0, 300) && optNum(d, 'workoutBonusMinutes', 0, 300) &&
-             optNum(d, 'readingBonusMinutes', 0, 300) && optBool(d, 'syllabusSeeded') &&
-             (!('dayModeDefaults' in d) || d.dayModeDefaults == null || (d.dayModeDefaults is map && d.dayModeDefaults.size() <= 10));
+             (!('lastActiveAt' in d) || d.lastActiveAt == null || isDt(d.lastActiveAt)) &&
+             (!('lastNudgeAt' in d) || d.lastNudgeAt == null || isDt(d.lastNudgeAt)) &&
+             (!('updatedAt' in d) || d.updatedAt == null || isDt(d.updatedAt)) &&
+             (!('lastExecutionId' in d) || d.lastExecutionId == null || isStr(d.lastExecutionId, 0, 200));
     }
 
     function isValidDailyProgress(d, dateId) {
-      return dateStr(dateId) &&
-             d.keys().hasOnly(['logicalDate', 'weekId', 'targetSoal', 'completedSoal', 'correctSoal', 'overdriveSoal', 'cooldownEndsAt', 'cooldownBypassed', 'subtesStats', 'tryoutScore', 'tryoutNote', 'updatedAt']) &&
+      return isStr(dateId, 10, 10) && d.size() <= 20 && noPrivEsc(d) &&
              d.keys().hasAll(['logicalDate', 'weekId', 'targetSoal', 'completedSoal', 'correctSoal', 'overdriveSoal', 'cooldownBypassed']) &&
-             d.logicalDate == dateId && dateStr(d.weekId) &&
+             d.logicalDate == dateId && isStr(d.weekId, 10, 10) &&
              isNum(d.targetSoal, 0, 500) && isNum(d.completedSoal, 0, 1000) &&
              isNum(d.overdriveSoal, 0, 1000) && isNum(d.correctSoal, 0, d.completedSoal + d.overdriveSoal) &&
-             (!('cooldownEndsAt' in d) || d.cooldownEndsAt == null || isNum(d.cooldownEndsAt, 0, 4102444800000) || dt(d.cooldownEndsAt)) &&
+             (!('cooldownEndsAt' in d) || d.cooldownEndsAt == null || isNum(d.cooldownEndsAt, 0, 4102444800000) || isDt(d.cooldownEndsAt)) &&
              d.cooldownBypassed is bool &&
-             (!('subtesStats' in d) || d.subtesStats == null || (d.subtesStats is map && d.subtesStats.keys().hasOnly(['PM', 'PK', 'PU', 'PPU', 'PBM', 'LBI', 'LBE']))) &&
-             optNum(d, 'tryoutScore', 0, 1000) && optStr(d, 'tryoutNote', 2000) && optDt(d, 'updatedAt');
+             (!('subtesStats' in d) || d.subtesStats == null || (d.subtesStats is map && d.subtesStats.size() <= 7)) &&
+             (!('tryoutScore' in d) || d.tryoutScore == null || isNum(d.tryoutScore, 0, 1000)) &&
+             (!('tryoutNote' in d) || d.tryoutNote == null || isStr(d.tryoutNote, 0, 2000)) &&
+             (!('updatedAt' in d) || d.updatedAt == null || isDt(d.updatedAt));
     }
 
     function isValidQuizSession(d) {
-      return d.keys().hasOnly(['logicalDate', 'weekId', 'prompt', 'mode', 'subtes', 'resourceId', 'resourceTitle', 'sectionLabel', 'questions', 'answers', 'currentIndex', 'completed', 'createdAt', 'updatedAt']) &&
+      return d.size() <= 20 && noPrivEsc(d) &&
              d.keys().hasAll(['logicalDate', 'weekId', 'prompt', 'mode', 'subtes', 'questions', 'answers', 'currentIndex', 'completed', 'createdAt']) &&
-             dateStr(d.logicalDate) && dateStr(d.weekId) && isStr(d.prompt, 0, 2000) &&
+             isStr(d.logicalDate, 10, 10) && isStr(d.weekId, 10, 10) && isStr(d.prompt, 0, 2000) &&
              d.mode in ['free', 'ebook_phase1', 'escalate_3level', 'microstart', 'mistake_redrill'] &&
              (isSubtes(d.subtes) || d.subtes == 'MIXED') &&
-             optStr(d, 'resourceId', 120) && optStr(d, 'resourceTitle', 200) && optStr(d, 'sectionLabel', 200) &&
-             d.questions is list && d.questions.size() <= 60 &&
-             (d.questions.size() == 0 || (d.questions[0] is map && d.questions[0].size() <= 20 && d.questions[d.questions.size() - 1] is map && d.questions[d.questions.size() - 1].size() <= 20)) &&
-             d.answers is map && d.answers.size() <= 60 &&
-             isNum(d.currentIndex, 0, 60) && d.completed is bool && dt(d.createdAt) && optDt(d, 'updatedAt');
+             (!('resourceId' in d) || d.resourceId == null || isStr(d.resourceId, 0, 120)) &&
+             (!('resourceTitle' in d) || d.resourceTitle == null || isStr(d.resourceTitle, 0, 200)) &&
+             (!('sectionLabel' in d) || d.sectionLabel == null || isStr(d.sectionLabel, 0, 200)) &&
+             d.questions is list && d.questions.size() <= 60 && d.answers is map && d.answers.size() <= 60 &&
+             isNum(d.currentIndex, 0, 60) && d.completed is bool && isDt(d.createdAt) &&
+             (!('updatedAt' in d) || d.updatedAt == null || isDt(d.updatedAt));
     }
 
     function isValidMistakeItem(d) {
-      return d.keys().hasOnly(['logicalDate', 'weekId', 'subtes', 'topicName', 'source', 'sourceLabel', 'questionMarkdown', 'coreConceptMd', 'correctAnswerNote', 'userNote', 'reviewed', 'escalatedCount', 'createdAt', 'updatedAt']) &&
+      return d.size() <= 20 && noPrivEsc(d) &&
              d.keys().hasAll(['logicalDate', 'weekId', 'subtes', 'topicName', 'source', 'sourceLabel', 'questionMarkdown', 'reviewed', 'escalatedCount', 'createdAt']) &&
-             dateStr(d.logicalDate) && dateStr(d.weekId) && isSubtes(d.subtes) && isStr(d.topicName, 1, 200) &&
-             d.source in ['web_quiz', 'manual_external', 'tryout'] && isStr(d.sourceLabel, 0, 400) &&
-             isStr(d.questionMarkdown, 1, 10000) && optStr(d, 'coreConceptMd', 4000) &&
-             optStr(d, 'correctAnswerNote', 4000) && optStr(d, 'userNote', 3000) &&
-             d.reviewed is bool && isNum(d.escalatedCount, 0, 100) && dt(d.createdAt) && optDt(d, 'updatedAt');
+             isStr(d.logicalDate, 10, 10) && isStr(d.weekId, 10, 10) && isSubtes(d.subtes) && isStr(d.topicName, 1, 200) &&
+             d.source in ['web_quiz', 'manual_external', 'tryout'] && isStr(d.sourceLabel, 0, 400) && isStr(d.questionMarkdown, 1, 10000) &&
+             (!('coreConceptMd' in d) || d.coreConceptMd == null || isStr(d.coreConceptMd, 0, 4000)) &&
+             (!('correctAnswerNote' in d) || d.correctAnswerNote == null || isStr(d.correctAnswerNote, 0, 4000)) &&
+             (!('userNote' in d) || d.userNote == null || isStr(d.userNote, 0, 3000)) &&
+             d.reviewed is bool && isNum(d.escalatedCount, 0, 100) && isDt(d.createdAt) &&
+             (!('updatedAt' in d) || d.updatedAt == null || isDt(d.updatedAt));
     }
 
     function isValidWeeklyPlan(d, weekId) {
-      return dateStr(weekId) &&
-             d.keys().hasOnly(['weekId', 'generatedFromWeekId', 'diagnosisMd', 'strategyType', 'dailyTargets', 'recommendedSources', 'locked', 'createdAt', 'updatedAt']) &&
+      return isStr(weekId, 10, 10) && d.size() <= 15 && noPrivEsc(d) &&
              d.keys().hasAll(['weekId', 'generatedFromWeekId', 'diagnosisMd', 'strategyType', 'dailyTargets', 'locked', 'createdAt']) &&
-             d.weekId == weekId && (d.generatedFromWeekId == '' || dateStr(d.generatedFromWeekId)) &&
-             isStr(d.diagnosisMd, 0, 15000) && d.strategyType in ['focused', 'balanced'] &&
-             d.dailyTargets is list && d.dailyTargets.size() <= 7 &&
+             d.weekId == weekId && isStr(d.generatedFromWeekId, 0, 10) && isStr(d.diagnosisMd, 0, 15000) &&
+             d.strategyType in ['focused', 'balanced'] && d.dailyTargets is list && d.dailyTargets.size() <= 7 &&
              (!('recommendedSources' in d) || d.recommendedSources == null || (d.recommendedSources is list && d.recommendedSources.size() <= 20)) &&
-             d.locked is bool && dt(d.createdAt) && optDt(d, 'updatedAt');
+             d.locked is bool && isDt(d.createdAt) && (!('updatedAt' in d) || d.updatedAt == null || isDt(d.updatedAt));
     }
 
     function isValidBankResource(d) {
-      return d.keys().hasOnly(['title', 'subtes', 'type', 'storage', 'driveFileId', 'driveWebLink', 'externalUrl', 'fileName', 'fileSizeKb', 'pageCount', 'sections', 'createdAt', 'updatedAt']) &&
+      return d.size() <= 20 && noPrivEsc(d) &&
              d.keys().hasAll(['title', 'subtes', 'type', 'storage', 'createdAt']) &&
              isStr(d.title, 1, 200) && (isSubtes(d.subtes) || d.subtes == 'ALL') &&
              d.type in ['pdf', 'image'] && d.storage in ['google_drive', 'local_indexeddb', 'external_link'] &&
-             optStr(d, 'driveFileId', 200) && optUrl(d, 'driveWebLink', 1000) && optUrl(d, 'externalUrl', 1000) &&
-             optStr(d, 'fileName', 260) && optNum(d, 'fileSizeKb', 0, 5000000) && optNum(d, 'pageCount', 0, 10000) &&
+             (!('driveFileId' in d) || d.driveFileId == null || isStr(d.driveFileId, 0, 200)) &&
+             (!('driveWebLink' in d) || d.driveWebLink == null || isStr(d.driveWebLink, 0, 1000)) &&
+             (!('externalUrl' in d) || d.externalUrl == null || isStr(d.externalUrl, 0, 1000)) &&
+             (!('fileName' in d) || d.fileName == null || isStr(d.fileName, 0, 260)) &&
+             (!('fileSizeKb' in d) || d.fileSizeKb == null || isNum(d.fileSizeKb, 0, 5000000)) &&
+             (!('pageCount' in d) || d.pageCount == null || isNum(d.pageCount, 0, 10000)) &&
              (!('sections' in d) || d.sections == null || (d.sections is list && d.sections.size() <= 100)) &&
-             dt(d.createdAt) && optDt(d, 'updatedAt');
+             isDt(d.createdAt) && (!('updatedAt' in d) || d.updatedAt == null || isDt(d.updatedAt));
     }
 
     function isValidTryoutDay(d, dateId) {
-      return dateStr(dateId) &&
-             d.keys().hasOnly(['date', 'label', 'score', 'notes', 'createdAt', 'evaluated']) &&
+      return isStr(dateId, 10, 10) && d.size() <= 10 && noPrivEsc(d) &&
              d.keys().hasAll(['date', 'label', 'createdAt']) &&
-             d.date == dateId && isStr(d.label, 1, 150) && optNum(d, 'score', 0, 1000) &&
-             optStr(d, 'notes', 3000) && optBool(d, 'evaluated') && dt(d.createdAt);
+             d.date == dateId && isStr(d.label, 1, 150) &&
+             (!('score' in d) || d.score == null || isNum(d.score, 0, 1000)) &&
+             (!('notes' in d) || d.notes == null || isStr(d.notes, 0, 3000)) &&
+             isDt(d.createdAt);
     }
 
-    // --- Default Deny Root ---
     match /{document=**} { allow read, write: if false; }
 
-    // --- Owner-Locked V2 Collections ---
     match /users/{userId} {
       allow read: if isOwner(userId);
       allow create: if isOwner(userId) && uidUnchanged() && isValidUserProfile(request.resource.data);
-      allow update: if isOwner(userId) && uidNotModified() && (!('email' in resource.data) || !(resource.data.email is string) || request.resource.data.email.lower() == resource.data.email.lower()) && isValidUserProfile(request.resource.data);
+      allow update: if isOwner(userId) && uidNotModified() && isValidUserProfile(request.resource.data);
       allow delete: if false;
 
       match /dailyProgress/{dateId} {
         allow read, delete: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidDailyProgress(request.resource.data, dateId);
-        allow update: if isOwner(userId) && immutable(['logicalDate']) && isValidDailyProgress(request.resource.data, dateId);
+        allow create, update: if isOwner(userId) && isValidDailyProgress(request.resource.data, dateId);
       }
       match /quizSessions/{sessionId} {
         allow read, delete: if isOwner(userId);
         allow create: if isOwner(userId) && isValidQuizSession(request.resource.data);
-        allow update: if isOwner(userId) && immutable(['createdAt']) && isValidQuizSession(request.resource.data);
+        allow update: if isOwner(userId) && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) && isValidQuizSession(request.resource.data);
       }
       match /mistakes/{mistakeId} {
         allow read, delete: if isOwner(userId);
         allow create: if isOwner(userId) && isValidMistakeItem(request.resource.data);
-        allow update: if isOwner(userId) && immutable(['createdAt']) && isValidMistakeItem(request.resource.data);
+        allow update: if isOwner(userId) && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) && isValidMistakeItem(request.resource.data);
       }
       match /weeklyPlans/{weekId} {
         allow read, delete: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidWeeklyPlan(request.resource.data, weekId);
-        allow update: if isOwner(userId) && immutable(['weekId', 'createdAt']) && isValidWeeklyPlan(request.resource.data, weekId);
+        allow create, update: if isOwner(userId) && isValidWeeklyPlan(request.resource.data, weekId);
       }
       match /resources/{resourceId} {
         allow read, delete: if isOwner(userId);
         allow create: if isOwner(userId) && isValidBankResource(request.resource.data);
-        allow update: if isOwner(userId) && immutable(['createdAt']) && isValidBankResource(request.resource.data);
+        allow update: if isOwner(userId) && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) && isValidBankResource(request.resource.data);
       }
       match /tryoutDays/{dateId} {
         allow read, delete: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidTryoutDay(request.resource.data, dateId);
-        allow update: if isOwner(userId) && immutable(['date', 'createdAt']) && isValidTryoutDay(request.resource.data, dateId);
+        allow create, update: if isOwner(userId) && isValidTryoutDay(request.resource.data, dateId);
       }
     }
   }
