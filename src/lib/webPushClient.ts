@@ -36,7 +36,80 @@ export function isWebPushSupported(): boolean {
   );
 }
 
-export async function subscribeWebPush(deviceLabel?: string): Promise<WebPushSubRecord> {
+function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(timeoutMessage)), ms);
+    promise
+      .then((val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      })
+      .catch((err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
+async function resolveActiveServiceWorker(
+  onStep?: (step: string) => void
+): Promise<ServiceWorkerRegistration> {
+  onStep?.('2/4 Menyiapkan Service Worker...');
+
+  // 1. Check existing registration first (instant, avoids iOS navigator.serviceWorker.ready hangs)
+  let reg = await withTimeout(
+    navigator.serviceWorker.getRegistration('/'),
+    5000,
+    'Timeout cek Service Worker (5 dtk). Coba tutup dan buka ulang app.'
+  );
+
+  // 2. If not registered yet, register explicitly
+  if (!reg) {
+    reg = await withTimeout(
+      navigator.serviceWorker.register('/sw.js', { scope: '/' }),
+      8000,
+      'Timeout registrasi /sw.js (8 dtk). Cek koneksi internet lalu coba lagi.'
+    );
+  }
+
+  // 3. If already active, return immediately (preserves iOS Safari user-gesture token!)
+  if (reg.active) {
+    return reg;
+  }
+
+  // 4. Otherwise wait for installing/waiting worker to activate, bounded by 10s timeout
+  const pending = reg.installing || reg.waiting;
+  if (pending) {
+    await withTimeout(
+      new Promise<void>((resolve, reject) => {
+        const onStateChange = () => {
+          if (pending.state === 'activated') {
+            pending.removeEventListener('statechange', onStateChange);
+            resolve();
+          } else if (pending.state === 'redundant') {
+            pending.removeEventListener('statechange', onStateChange);
+            reject(new Error('Service Worker gagal aktif (redundant). Tutup & buka ulang app lalu coba lagi.'));
+          }
+        };
+        pending.addEventListener('statechange', onStateChange);
+      }),
+      10000,
+      'Timeout aktivasi Service Worker (10 dtk). Tutup paksa app lalu buka lagi.'
+    );
+    if (reg.active) return reg;
+  }
+
+  return withTimeout(
+    navigator.serviceWorker.ready,
+    10000,
+    'Service Worker tidak kunjung siap (10 dtk). Tutup paksa app lalu buka lagi.'
+  );
+}
+
+export async function subscribeWebPush(
+  deviceLabel?: string,
+  onStep?: (step: string) => void
+): Promise<WebPushSubRecord> {
   if (isIosSafariNonStandalone()) {
     throw new Error(
       'Di iPhone, kamu wajib buka dari ikon Home Screen dulu: ketuk Share → Add to Home Screen di Safari, lalu buka app dari layar utama iPhone dan klik Aktifkan Notifikasi!'
@@ -47,23 +120,48 @@ export async function subscribeWebPush(deviceLabel?: string): Promise<WebPushSub
   }
   if (!VAPID_PUBLIC_KEY) {
     throw new Error(
-      'VITE_VAPID_PUBLIC_KEY belum disetel di Vercel Environment Variables. Ikuti panduan singkat di bawah untuk generate VAPID key gratis.'
+      'VITE_VAPID_PUBLIC_KEY belum disetel di Vercel Environment Variables.'
     );
   }
 
-  const permission = await Notification.requestPermission();
+  // Step 1: Only call Notification.requestPermission() if not already granted (preserves iOS click gesture!)
+  onStep?.('1/4 Memeriksa izin notifikasi...');
+  const permission =
+    Notification.permission === 'granted'
+      ? 'granted'
+      : await withTimeout(
+          Notification.requestPermission(),
+          15000,
+          'Timeout menunggu izin notifikasi (15 dtk).'
+        );
+
   if (permission !== 'granted') {
-    throw new Error('Izin notifikasi ditolak di browser. Aktifkan izin notifikasi untuk app ini di Settings HP/browser.');
+    throw new Error(
+      'Izin notifikasi ditolak. Aktifkan notifikasi untuk Faisal UTBK di Settings iPhone → Notifications.'
+    );
   }
 
-  const registration = await navigator.serviceWorker.ready;
-  let subscription = await registration.pushManager.getSubscription();
+  // Step 2: Resolve active Service Worker without indefinite .ready hang
+  const registration = await resolveActiveServiceWorker(onStep);
+
+  // Step 3: Check existing PushSubscription or create a new one with explicit timeouts
+  onStep?.('3/4 Mendaftarkan token Apple / Web Push...');
+  let subscription = await withTimeout(
+    registration.pushManager.getSubscription(),
+    8000,
+    'Timeout membaca langganan Web Push (8 dtk).'
+  );
+
   if (!subscription) {
     const applicationServerKey = urlBase64ToUint8Array(VAPID_PUBLIC_KEY);
-    subscription = await registration.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: applicationServerKey.buffer as ArrayBuffer,
-    });
+    subscription = await withTimeout(
+      registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: applicationServerKey.buffer as ArrayBuffer,
+      }),
+      15000,
+      'Timeout mendaftar ke Apple Push Server (15 dtk). Pastikan Wi-Fi/internet lancar & tidak diblokir VPN/DNS, lalu coba lagi.'
+    );
   }
 
   const json = subscription.toJSON();

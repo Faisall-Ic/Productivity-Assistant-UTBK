@@ -558,7 +558,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setBundle((prev) => ({ ...prev, profile: merged }));
       if (isCloud && user && db) {
         try {
-          await setDoc(doc(db, 'users', user.uid), merged, { merge: true });
+          await new Promise<void>((resolve, reject) => {
+            const timer = window.setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    'Timeout menyimpan ke Firestore (12 dtk). Koneksi iPhone ke server Firestore terhambat — pastikan Wi-Fi normal dan tidak memakai VPN/Private DNS blokir.'
+                  )
+                ),
+              12000
+            );
+            setDoc(doc(db!, 'users', user.uid), merged, { merge: true })
+              .then(() => {
+                window.clearTimeout(timer);
+                resolve();
+              })
+              .catch((err) => {
+                window.clearTimeout(timer);
+                reject(err);
+              });
+          });
           setCloudSyncStatus('connected');
           setCloudSyncError(null);
         } catch (err) {

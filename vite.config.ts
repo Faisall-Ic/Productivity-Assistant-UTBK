@@ -9,7 +9,6 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icon.svg', 'sw-push.js'],
       manifest: {
         name: "Faisal's Productivity Assistant",
         short_name: 'Faisal UTBK',

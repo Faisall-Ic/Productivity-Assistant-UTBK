@@ -87,9 +87,11 @@ export const SettingsView: React.FC = () => {
   const [toLabel, setToLabel] = useState('Tryout SNBT');
 
   // Interactive statuses
+  const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [pushLoading, setPushLoading] = useState(false);
+  const [pushStep, setPushStep] = useState<string | null>(null);
   const [pushStatus, setPushStatus] = useState<string | null>(null);
   const [notifyTestLoading, setNotifyTestLoading] = useState(false);
   const [notifyTestFeedback, setNotifyTestFeedback] = useState<string | null>(null);
@@ -122,6 +124,7 @@ export const SettingsView: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSaving(true);
     setSaveError(null);
     const reasons = anchorReasonsText
       .split('\n')
@@ -153,21 +156,32 @@ export const SettingsView: React.FC = () => {
       window.setTimeout(() => setSavedNotice(false), 2500);
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan ke Cloud.');
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleEnableWebPush = async () => {
     setPushLoading(true);
     setPushStatus(null);
+    let currentStep = '1/4 Memeriksa izin notifikasi...';
+    const updateStep = (s: string) => {
+      currentStep = s;
+      setPushStep(s);
+    };
+    updateStep(currentStep);
     let subDebug = '';
     try {
-      const sub = await subscribeWebPush();
+      const sub = await subscribeWebPush(undefined, updateStep);
       subDebug = `endpoint=${sub.endpoint.slice(0, 32)}..., len=${sub.endpoint.length}`;
+      updateStep('4/4 Menyimpan perangkat ke Firestore...');
       await saveWebPushSubscription(sub);
+      setPushStep(null);
       setPushStatus(`✓ Notifikasi Web Push aktif di perangkat "${sub.deviceLabel}"!`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal mengaktifkan Web Push.';
-      const diag = `[v2.4 · email=${user?.email || 'none'} · verified=${String(user?.emailVerified)} · sync=${cloudSyncStatus}${cloudSyncError ? ` (${cloudSyncError})` : ''}${subDebug ? ` · ${subDebug}` : ''}]`;
+      const diag = `[v2.5 · step=${currentStep} · email=${user?.email || 'none'} · sync=${cloudSyncStatus}${cloudSyncError ? ` (${cloudSyncError})` : ''}${subDebug ? ` · ${subDebug}` : ''}]`;
+      setPushStep(null);
       setPushStatus(`${msg} ${diag}`);
     } finally {
       setPushLoading(false);
@@ -272,9 +286,9 @@ export const SettingsView: React.FC = () => {
               Cloud Sync, Jangkar Orang Tua, Notifikasi iPhone + Telegram, &amp; Jadwal Tryout
             </p>
           </div>
-          <button type="submit" className="apple-btn apple-btn--prominent !px-4 shrink-0">
-            <Save size={17} />
-            <span>{savedNotice ? 'Tersimpan!' : 'Simpan'}</span>
+          <button type="submit" disabled={saving} className="apple-btn apple-btn--prominent !px-4 shrink-0">
+            {saving ? <Loader2 size={17} className="animate-spin" /> : <Save size={17} />}
+            <span>{saving ? 'Menyimpan...' : savedNotice ? 'Tersimpan!' : 'Simpan'}</span>
           </button>
         </header>
 
@@ -308,7 +322,7 @@ export const SettingsView: React.FC = () => {
                     {mode === 'cloud'
                       ? cloudSyncStatus === 'error'
                         ? `⚠ Firestore ditolak (${cloudSyncError || 'permission-denied'}) — cek tab Rules di Firebase Console.`
-                        : 'Firestore Spark & sinkronisasi iPhone ↔ Laptop aktif (v2.4).'
+                        : 'Firestore Spark & sinkronisasi iPhone ↔ Laptop aktif (v2.5).'
                       : isFirebaseConfigured
                         ? 'Masuk dengan faisalworkwithai@gmail.com untuk sinkronisasi + Drive 5 TB.'
                         : 'Tambahkan env VITE_FIREBASE_* di Vercel untuk mengaktifkan sinkronisasi cloud & notifikasi tiap jam.'}
@@ -429,6 +443,11 @@ export const SettingsView: React.FC = () => {
               {isIosSafariNonStandalone() ? (
                 <p className="text-[0.75rem] m-0" style={{ color: 'var(--orange-text)' }}>
                   Tip iPhone: ketuk tombol <strong>Share → Add to Home Screen</strong> di Safari dulu, lalu buka ikon <strong>Faisal UTBK</strong> dari layar utama agar Web Push iOS muncul di Lock Screen!
+                </p>
+              ) : null}
+              {pushStep ? (
+                <p className="text-[0.8125rem] font-medium m-0" style={{ color: 'var(--label-2)' }}>
+                  {pushStep}
                 </p>
               ) : null}
               {pushStatus ? (
