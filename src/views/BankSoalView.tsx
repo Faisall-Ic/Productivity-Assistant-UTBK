@@ -23,6 +23,7 @@ import { SUBTES_LIST, SUBTES_MAP } from '../data/subtes';
 import {
   downloadFileFromDrive,
   extractDriveFileIdFromUrl,
+  moveFileSubtesFolderInDrive,
   uploadFileToDrive,
 } from '../lib/googleDrive';
 import { inspectPdfDocument } from '../lib/pdfProcessor';
@@ -132,7 +133,7 @@ export const BankSoalView: React.FC<BankSoalViewProps> = ({ onStartResourceDrill
     setEditingId(res.id);
     setTitle(res.title);
     setSubtes(res.subtes);
-    setExternalUrl(res.externalUrl || res.driveWebLink || '');
+    setExternalUrl(res.externalUrl || '');
     setPendingFile(null);
     setDetectedPageCount(res.pageCount);
     setTocSampleText('');
@@ -229,6 +230,7 @@ export const BankSoalView: React.FC<BankSoalViewProps> = ({ onStartResourceDrill
       const pastedDriveId = urlClean ? extractDriveFileIdFromUrl(urlClean) : null;
 
       if (editingId) {
+        const existingRes = resources.find((r) => r.id === editingId);
         let extraPatch: Partial<BankResource> = {};
         if (pendingFile) {
           if (driveAccessToken) {
@@ -256,6 +258,18 @@ export const BankSoalView: React.FC<BankSoalViewProps> = ({ onStartResourceDrill
               fileSizeKb: saved.sizeKb,
               pageCount: detectedPageCount,
             };
+          }
+        } else if (
+          existingRes &&
+          existingRes.subtes !== subtes &&
+          existingRes.driveFileId &&
+          driveAccessToken
+        ) {
+          // Move the actual file between subtes folders inside Faisal's 5 TB Google Drive too!
+          try {
+            await moveFileSubtesFolderInDrive(existingRes.driveFileId, subtes, driveAccessToken);
+          } catch (moveErr) {
+            console.warn('Drive folder move warning:', moveErr);
           }
         }
 

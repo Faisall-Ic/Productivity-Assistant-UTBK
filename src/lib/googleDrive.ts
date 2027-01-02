@@ -181,6 +181,43 @@ export async function downloadFileFromDrive(driveFileId: string, token: string):
   return res.blob();
 }
 
+export async function moveFileSubtesFolderInDrive(
+  driveFileId: string,
+  newSubtes: SubtesCode | 'ALL',
+  token: string
+): Promise<void> {
+  const rootId = await findOrCreateFolder(token, ROOT_FOLDER_NAME);
+  const folderName = newSubtes === 'ALL' ? 'Campuran-7-Subtes' : newSubtes;
+  const targetFolderId = await findOrCreateFolder(token, folderName, rootId);
+
+  const metaRes = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFileId)}?fields=parents`,
+    token
+  );
+  if (!metaRes.ok) {
+    throw new Error(`Gagal membaca folder file di Google Drive (${metaRes.status}).`);
+  }
+  const meta = (await metaRes.json()) as { parents?: string[] };
+  const currentParents = (meta.parents || []).filter((p) => p !== targetFolderId);
+  if ((meta.parents || []).includes(targetFolderId) && currentParents.length === 0) {
+    return;
+  }
+
+  const params = new URLSearchParams({ addParents: targetFolderId, fields: 'id,parents' });
+  if (currentParents.length > 0) {
+    params.set('removeParents', currentParents.join(','));
+  }
+
+  const moveRes = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFileId)}?${params.toString()}`,
+    token,
+    { method: 'PATCH' }
+  );
+  if (!moveRes.ok) {
+    throw new Error(`Gagal memindahkan folder di Google Drive (${moveRes.status}).`);
+  }
+}
+
 export async function deleteFileFromDrive(driveFileId: string, token: string): Promise<void> {
   try {
     await driveFetch(
